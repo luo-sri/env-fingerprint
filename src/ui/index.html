@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>浏览器环境指纹插件</title>
+  <link rel="icon" href="../../app-icon.ico">
+  <link rel="stylesheet" href="index.css">
+</head>
+<body class="theme-auto" data-theme="auto">
+  <!-- 标题栏 -->
+  <header id="titlebar">
+    <div class="logo">
+      <img src="../../app-icon.ico" alt="icon" class="logo-icon">
+      <span>浏览器环境指纹插件</span>
+    </div>
+    <div class="window-controls">
+      <button id="btn-theme" class="win-btn" title="主题切换">🌓</button>
+      <button id="btn-settings" class="win-btn" title="设置">⚙</button>
+      <button id="btn-min" class="win-btn" title="最小化">—</button>
+      <button id="btn-max" class="win-btn" title="最大化">▢</button>
+      <button id="btn-close" class="win-btn" title="隐藏到托盘">×</button>
+    </div>
+  </header>
+
+  <!-- Chrome 检测提示 -->
+  <div id="chrome-warn" class="warn hidden">
+    <span>⚠️ 未检测到 Chrome，</span>
+    <a href="#" id="chrome-download-link">点击下载</a>
+    <span> 或在设置中手动选择路径</span>
+  </div>
+
+  <!-- 主内容区 -->
+  <main id="content">
+    <!-- 身份列表视图 -->
+    <div id="view-list">
+      <div class="toolbar">
+        <h2>身份环境</h2>
+        <div class="toolbar-actions">
+          <input type="text" id="search-input" class="search-input" placeholder="搜索身份...">
+          <button id="btn-check-ip" class="action-btn" title="检测每个环境的代理 IP 是否可用">🔍 检测 IP</button>
+          <button id="btn-refresh-profiles" class="action-btn" title="刷新环境列表与运行状态">↻ 刷新</button>
+          <button id="btn-new-profile" class="action-btn">+ 新建环境</button>
+        </div>
+      </div>
+      <div id="profile-list" class="profile-grid"></div>
+    </div>
+
+    <!-- 详情视图 -->
+    <div id="view-detail" class="hidden">
+      <div class="detail-header">
+        <button id="btn-back" class="back-btn">← 返回</button>
+        <h3 id="detail-name"></h3>
+        <div class="detail-status" id="detail-status"></div>
+        <button id="btn-detail-switch-ip" class="action-btn">🔄 换 IP</button>
+        <button id="btn-detail-nodes" class="action-btn">📋 选节点</button>
+        <button id="btn-check-ip-one" class="action-btn">🔍 检测 IP</button>
+        <button id="btn-switch-proxy" class="action-btn">🌐 更换代理</button>
+        <button id="btn-fpcheck" class="action-btn">🔍 指纹检测</button>
+      </div>
+      <!-- 代理通道（v2.4：一环境一独立通道，独立出口 IP） -->
+      <div id="detail-proxy" class="proxy-panel"></div>
+      <div id="detail-fingerprint" class="fp-grid"></div>
+    </div>
+  </main>
+
+  <!-- 新建环境弹窗 -->
+  <div id="new-profile-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content" style="max-width: 520px;">
+      <div class="modal-header">
+        <h2>新建环境</h2>
+        <button id="btn-new-close" class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>环境名称</label>
+          <input type="text" id="new-profile-name" class="set-input" placeholder="例如：工作环境、购物环境..." maxlength="30" style="width: 100%;">
+        </div>
+        <div class="form-row">
+          <label>配置模板（快速选择时区与语言）</label>
+          <select id="new-profile-template" class="set-input" style="width: 100%;">
+            <option value="auto">自动（随机指纹）</option>
+            <option value="cn">🇨🇳 中国大陆（北京时间 + 简体中文）</option>
+            <option value="hk">🇭🇰 中国香港（香港时间 + 繁体中文）</option>
+            <option value="tw">🇨🇳 中国台湾（台北时间 + 繁体中文）</option>
+            <option value="us">🇺🇸 美国（纽约时间 + English）</option>
+            <option value="gb">🇬🇧 英国（伦敦时间 + English）</option>
+            <option value="jp">🇯🇵 日本（东京时间 + 日本語）</option>
+            <option value="kr">🇰🇷 韩国（首尔时间 + 한국어）</option>
+            <option value="sg">🇸🇬 新加坡（新加坡时间 + 简体中文）</option>
+            <option value="de">🇩🇪 德国（柏林时间 + Deutsch）</option>
+            <option value="fr">🇫🇷 法国（巴黎时间 + Français）</option>
+            <option value="ru">🇷🇺 俄罗斯（莫斯科时间 + Русский）</option>
+            <option value="custom">⚙️ 自定义（手动选择时区/语言）</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>时区</label>
+          <select id="new-profile-timezone" class="set-input" style="width: 100%;">
+            <option value="auto">自动（跟随指纹）</option>
+            <option value="Asia/Shanghai">中国标准时间 (UTC+8)</option>
+            <option value="Asia/Hong_Kong">中国香港 (UTC+8)</option>
+            <option value="Asia/Taipei">中国台北 (UTC+8)</option>
+            <option value="Asia/Urumqi">乌鲁木齐 (UTC+6)</option>
+            <option value="Asia/Tokyo">日本标准时间 (UTC+9)</option>
+            <option value="Asia/Seoul">韩国标准时间 (UTC+9)</option>
+            <option value="Asia/Singapore">新加坡 (UTC+8)</option>
+            <option value="Asia/Kuala_Lumpur">吉隆坡 (UTC+8)</option>
+            <option value="Asia/Bangkok">曼谷 (UTC+7)</option>
+            <option value="Asia/Jakarta">雅加达 (UTC+7)</option>
+            <option value="Asia/Manila">马尼拉 (UTC+8)</option>
+            <option value="Asia/Kolkata">印度加尔各答 (UTC+5:30)</option>
+            <option value="Asia/Dubai">迪拜 (UTC+4)</option>
+            <option value="Asia/Tehran">德黑兰 (UTC+3:30)</option>
+            <option value="Asia/Yekaterinburg">叶卡捷琳堡 (UTC+5)</option>
+            <option value="Asia/Vladivostok">海参崴 (UTC+10)</option>
+            <option value="Europe/London">伦敦 (UTC+0)</option>
+            <option value="Europe/Paris">巴黎 (UTC+1)</option>
+            <option value="Europe/Berlin">柏林 (UTC+1)</option>
+            <option value="Europe/Moscow">莫斯科 (UTC+3)</option>
+            <option value="America/New_York">纽约 (UTC-5)</option>
+            <option value="America/Chicago">芝加哥 (UTC-6)</option>
+            <option value="America/Denver">丹佛 (UTC-7)</option>
+            <option value="America/Los_Angeles">洛杉矶 (UTC-8)</option>
+            <option value="America/Sao_Paulo">圣保罗 (UTC-3)</option>
+            <option value="America/Toronto">多伦多 (UTC-5)</option>
+            <option value="America/Mexico_City">墨西哥城 (UTC-6)</option>
+            <option value="Australia/Sydney">悉尼 (UTC+10)</option>
+            <option value="Pacific/Auckland">奥克兰 (UTC+12)</option>
+            <option value="Pacific/Honolulu">夏威夷 (UTC-10)</option>
+            <option value="Africa/Cairo">开罗 (UTC+2)</option>
+            <option value="Africa/Johannesburg">约翰内斯堡 (UTC+2)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>语言</label>
+          <select id="new-profile-language" class="set-input" style="width: 100%;">
+            <option value="auto">自动（跟随指纹）</option>
+            <option value="zh-CN">简体中文</option>
+            <option value="zh-TW">繁体中文</option>
+            <option value="zh-HK">繁体中文（香港）</option>
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+            <option value="de">Deutsch</option>
+            <option value="fr">Français</option>
+            <option value="es">Español</option>
+            <option value="ru">Русский</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>代理方式</label>
+          <select id="new-profile-proxy-mode" class="set-input" style="width: 100%;">
+            <option value="none">直连（不使用代理）</option>
+            <option value="ai">AI 自动选取（从代理池实时验证）</option>
+            <option value="pick">指定代理池中的代理</option>
+            <option value="manual">手动填写代理</option>
+          </select>
+        </div>
+        <!-- 指定代理池代理 -->
+        <div id="new-profile-pick-section" class="hidden" style="margin-top: 4px; padding: 12px; background: var(--bg); border-radius: 8px; border: 1px solid var(--border);">
+          <label style="font-size: 12px; color: var(--text-dim); display: block; margin-bottom: 6px;">选择可用代理（HTTPS 验证通过）</label>
+          <select id="new-profile-pick-proxy" class="set-input" style="width: 100%;">
+            <option value="">加载中...</option>
+          </select>
+          <div id="new-profile-pick-hint" style="font-size: 11px; color: var(--text-dim); margin-top: 6px;"></div>
+        </div>
+        <!-- 手动代理 -->
+        <div id="new-profile-manual-section" class="hidden" style="margin-top: 4px; padding: 12px; background: var(--bg); border-radius: 8px; border: 1px solid var(--border);">
+          <div style="display: flex; gap: 8px; margin-bottom: 6px;">
+            <select id="new-profile-manual-scheme" class="set-input" style="width: 100px;">
+              <option value="http">HTTP</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="https">HTTPS</option>
+            </select>
+            <input type="text" id="new-profile-manual-host" class="set-input" placeholder="IP 地址" style="flex: 1;">
+            <input type="number" id="new-profile-manual-port" class="set-input" placeholder="端口" style="width: 90px;">
+          </div>
+          <div style="display: flex; gap: 8px; margin-bottom: 6px;">
+            <input type="text" id="new-profile-manual-user" class="set-input" placeholder="用户名（可选）" style="flex: 1;">
+            <input type="password" id="new-profile-manual-pass" class="set-input" placeholder="密码（可选）" style="flex: 1;">
+          </div>
+          <button id="btn-new-manual-test" class="action-btn" style="font-size: 11px;">测试连接</button>
+          <span id="new-profile-manual-test-result" style="font-size: 11px; line-height: 26px; margin-left: 8px;"></span>
+        </div>
+        <div class="form-row" style="margin-bottom: 4px;">
+          <label>分组（可选）</label>
+          <input type="text" id="new-profile-group" class="set-input" placeholder="例如：日常、测试" maxlength="20" style="width: 100%;">
+        </div>
+        <div class="form-row" style="margin-bottom: 0;">
+          <label>备注（可选）</label>
+          <input type="text" id="new-profile-note" class="set-input" placeholder="备注信息" maxlength="50" style="width: 100%;">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-new-cancel" class="action-btn">取消</button>
+        <button id="btn-new-confirm" class="primary-btn">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>设置</h2>
+        <button id="btn-settings-close" class="modal-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-layout">
+          <!-- 菜单栏 -->
+          <nav class="settings-nav">
+            <button class="settings-tab active" data-tab="general">常规</button>
+            <button class="settings-tab" data-tab="proxypool">IP 代理池</button>
+            <button class="settings-tab" data-tab="chrome">Chrome 配置</button>
+            <button class="settings-tab" data-tab="about">关于</button>
+          </nav>
+          <!-- 内容区 -->
+          <div class="settings-panel">
+            <!-- 常规 -->
+            <div class="tab-panel active" data-panel="general">
+              <div class="setting-row">
+                <label>主题</label>
+                <select id="set-theme" class="set-input">
+                  <option value="auto">跟随系统</option>
+                  <option value="light">亮色</option>
+                  <option value="dark">暗色</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <label>默认语言</label>
+                <select id="set-language" class="set-input">
+                  <option value="auto">自动（跟随指纹）</option>
+                  <option value="zh-CN">简体中文</option>
+                  <option value="zh-TW">繁体中文</option>
+                  <option value="en-US">English</option>
+                  <option value="ja">日本語</option>
+                  <option value="ko">한국어</option>
+                  <option value="de">Deutsch</option>
+                  <option value="fr">Français</option>
+                  <option value="es">Español</option>
+                  <option value="ru">Русский</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <label>默认时区</label>
+                <select id="set-timezone" class="set-input">
+                  <option value="auto">自动（跟随指纹）</option>
+                  <option value="Asia/Shanghai">中国标准时间 (UTC+8)</option>
+                  <option value="Asia/Hong_Kong">中国香港 (UTC+8)</option>
+                  <option value="Asia/Taipei">中国台北 (UTC+8)</option>
+                  <option value="Asia/Urumqi">乌鲁木齐 (UTC+6)</option>
+                  <option value="Asia/Tokyo">日本标准时间 (UTC+9)</option>
+                  <option value="Asia/Seoul">韩国标准时间 (UTC+9)</option>
+                  <option value="Asia/Singapore">新加坡 (UTC+8)</option>
+                  <option value="Asia/Kuala_Lumpur">吉隆坡 (UTC+8)</option>
+                  <option value="Asia/Bangkok">曼谷 (UTC+7)</option>
+                  <option value="Asia/Jakarta">雅加达 (UTC+7)</option>
+                  <option value="Asia/Manila">马尼拉 (UTC+8)</option>
+                  <option value="Asia/Kolkata">印度加尔各答 (UTC+5:30)</option>
+                  <option value="Asia/Dubai">迪拜 (UTC+4)</option>
+                  <option value="Asia/Tehran">德黑兰 (UTC+3:30)</option>
+                  <option value="Asia/Yekaterinburg">叶卡捷琳堡 (UTC+5)</option>
+                  <option value="Asia/Vladivostok">海参崴 (UTC+10)</option>
+                  <option value="Europe/London">伦敦 (UTC+0)</option>
+                  <option value="Europe/Paris">巴黎 (UTC+1)</option>
+                  <option value="Europe/Berlin">柏林 (UTC+1)</option>
+                  <option value="Europe/Moscow">莫斯科 (UTC+3)</option>
+                  <option value="America/New_York">纽约 (UTC-5)</option>
+                  <option value="America/Chicago">芝加哥 (UTC-6)</option>
+                  <option value="America/Denver">丹佛 (UTC-7)</option>
+                  <option value="America/Los_Angeles">洛杉矶 (UTC-8)</option>
+                  <option value="America/Sao_Paulo">圣保罗 (UTC-3)</option>
+                  <option value="America/Toronto">多伦多 (UTC-5)</option>
+                  <option value="America/Mexico_City">墨西哥城 (UTC-6)</option>
+                  <option value="Australia/Sydney">悉尼 (UTC+10)</option>
+                  <option value="Pacific/Auckland">奥克兰 (UTC+12)</option>
+                  <option value="Pacific/Honolulu">夏威夷 (UTC-10)</option>
+                  <option value="Africa/Cairo">开罗 (UTC+2)</option>
+                  <option value="Africa/Johannesburg">约翰内斯堡 (UTC+2)</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <label>代理方式</label>
+                <select id="set-proxy-mode" class="set-input">
+                  <option value="none">直连（不使用代理）</option>
+                  <option value="ai">AI 自动选取（从代理池）</option>
+                  <option value="manual">手动编辑</option>
+                  <option value="pool">IP 轮询代理池</option>
+                </select>
+              </div>
+              <!-- 手动代理编辑区（选择"手动编辑"时显示） -->
+              <div id="manual-proxy-section" class="hidden" style="margin-top: 12px; padding: 16px; background: var(--bg); border-radius: 8px; border: 1px solid var(--border);">
+                <div style="font-size: 13px; font-weight: 600; margin-bottom: 10px;">手动代理配置</div>
+                <div class="form-row" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+                  <label style="width: 60px; font-size: 12px;">协议</label>
+                  <select id="manual-scheme" class="set-input" style="min-width: 100px;">
+                    <option value="http">HTTP</option>
+                    <option value="socks5">SOCKS5</option>
+                    <option value="https">HTTPS</option>
+                  </select>
+                </div>
+                <div class="form-row" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+                  <label style="width: 60px; font-size: 12px;">IP 地址</label>
+                  <input type="text" id="manual-host" class="set-input" placeholder="例如 127.0.0.1" style="flex: 1;">
+                </div>
+                <div class="form-row" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+                  <label style="width: 60px; font-size: 12px;">端口</label>
+                  <input type="number" id="manual-port" class="set-input" placeholder="例如 8080" style="width: 100px;">
+                </div>
+                <div class="form-row" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+                  <label style="width: 60px; font-size: 12px;">用户名</label>
+                  <input type="text" id="manual-user" class="set-input" placeholder="可选" style="flex: 1;">
+                </div>
+                <div class="form-row" style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px;">
+                  <label style="width: 60px; font-size: 12px;">密码</label>
+                  <input type="password" id="manual-pass" class="set-input" placeholder="可选" style="flex: 1;">
+                </div>
+                <div style="display: flex; gap: 8px;">
+                  <button id="btn-manual-test" class="action-btn" style="font-size: 11px;">测试连接</button>
+                  <button id="btn-manual-save" class="primary-btn" style="font-size: 11px; padding: 4px 12px;">保存</button>
+                  <span id="manual-test-result" style="font-size: 11px; line-height: 26px;"></span>
+                </div>
+              </div>
+              <!-- AI/轮询模式提示 -->
+              <div id="pool-proxy-hint" class="hidden" style="margin-top: 12px; padding: 12px 16px; background: var(--bg); border-radius: 8px; border: 1px solid var(--border); font-size: 12px; color: var(--text-dim);">
+                💡 请前往「IP 代理池」标签页管理代理列表。系统将自动从代理池中选取/轮询可用代理。
+                <button id="btn-goto-pool" class="action-btn" style="margin-left: 8px; font-size: 11px;">前往代理池 →</button>
+              </div>
+            </div>
+            <!-- IP 代理池 -->
+            <div class="tab-panel" data-panel="proxypool">
+              <!-- 无订阅时的醒目引导（动态显示） -->
+              <div id="subscribe-hint" class="hidden" style="margin-bottom:10px; padding:12px 14px; border-radius:8px; background:rgba(255,193,7,0.12); border:1px solid rgba(255,193,7,0.45); font-size:12px; line-height:1.7;">
+                <div style="font-weight:600; margin-bottom:4px;">⚠️ 当前没有导入订阅，正在使用免费代理</div>
+                <div style="color:var(--text-secondary);">
+                  免费代理<b>只能访问普通网站，无法访问 Google / ChatGPT / YouTube 等外网</b>（IP 被风控，属客观限制）。
+                  要稳定访问外网，请点击上方 <b>「📡 导入订阅」</b> 粘贴你的机场订阅链接（形如 https://你的机场域名/api/v1/client/subscribe?token=…），导入后即可通过内置内核访问外网。
+                </div>
+              </div>
+              <div class="pool-toolbar">
+                <input type="text" id="pool-search" class="search-input" placeholder="搜索名称/IP/地区..." style="flex:1; min-width:120px;">
+                <select id="pool-filter-source" class="set-input" style="width: 100px;">
+                  <option value="">全部来源</option>
+                  <option value="ai">AI 生成</option>
+                  <option value="manual">手动添加</option>
+                  <option value="subscription">订阅</option>
+                </select>
+                <select id="pool-filter-region" class="set-input" style="width: 100px;">
+                  <option value="">全部地区</option>
+                </select>
+                <select id="pool-filter-status" class="set-input" style="width: 100px;">
+                  <option value="">全部状态</option>
+                  <option value="ok">可用</option>
+                  <option value="fail">不可用</option>
+                </select>
+                <button id="btn-pool-add" class="action-btn">+ 添加</button>
+                <button id="btn-pool-subscribe" class="action-btn" style="color: var(--accent); border-color: var(--accent);">📡 导入订阅</button>
+                <button id="btn-pool-test-all" class="action-btn">测试全部</button>
+                <button id="btn-pool-health" class="action-btn" title="检测失效代理并自动剔除/补充">🩺 健康维护</button>
+                <button id="btn-pool-tag" class="action-btn" title="查询并补全代理 IP 归属地区">🌍 补全地区</button>
+                <button id="btn-pool-sync" class="action-btn" style="background: var(--accent); color: #fff;">🔄 同步代理</button>
+                <button id="btn-pool-reset" class="action-btn">↻ 重置</button>
+              </div>
+              <div class="pool-toolbar" style="margin-top: 8px;">
+                <label style="font-size: 12px; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                  <input type="checkbox" id="set-auto-sync" style="width: auto; margin: 0;">
+                  定时自动同步（每
+                  <select id="set-auto-sync-interval" class="set-input" style="width: 90px; padding: 2px 6px;">
+                    <option value="15">15 分钟</option>
+                    <option value="30" selected>30 分钟</option>
+                    <option value="60">60 分钟</option>
+                    <option value="120">120 分钟</option>
+                  </select>
+                  刷新代理池）
+                </label>
+                <span style="font-size: 11px; color: var(--text-dim);">免费代理时效短，建议开启自动刷新</span>
+              </div>
+              <div class="pool-toolbar" style="margin-top: 8px;">
+                <label style="font-size: 12px; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                  <input type="checkbox" id="set-app-mode" style="width: auto; margin: 0;">
+                  🪟 独立窗口模式（无地址栏/无标签栏，像独立 App 一样打开检测页）
+                </label>
+                <span style="font-size: 11px; color: var(--text-dim);">关闭则为普通 Chrome 窗口（保留标签页，方便多开网站）</span>
+              </div>
+
+              <!-- 全局代理（类 VPN 系统级转发） -->
+              <div id="global-proxy-box" style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-hover);">
+                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                  <label style="font-size:13px; font-weight:600; display:flex; align-items:center; gap:8px; cursor:pointer;">
+                    <input type="checkbox" id="global-proxy-toggle" style="width:auto; margin:0;">
+                    🌐 全局代理（类 VPN，让所有应用走代理访问外网）
+                  </label>
+                  <span id="global-proxy-state" style="font-size:11px; color:var(--text-dim);"></span>
+                  <span style="font-size:11px; color:var(--text-dim); margin-left:auto;">开启后系统流量经内置内核转发；退出应用会自动关闭</span>
+                </div>
+              </div>
+
+              <div id="core-status" style="margin-top: 10px; padding: 8px 12px; font-size: 11px; display: flex; gap: 14px; align-items: center; border-radius: 8px; background: var(--bg-hover);"></div>
+              <div id="pool-list" class="pool-list"></div>
+              <div id="pool-stats" class="pool-stats"></div>
+            </div>
+            <!-- Chrome 配置 -->
+            <div class="tab-panel" data-panel="chrome">
+              <div class="chrome-status">
+                <div class="chrome-info-row">
+                  <span class="chrome-label">安装状态：</span>
+                  <span id="chrome-status-text" class="chrome-value">检测中...</span>
+                </div>
+                <div class="chrome-info-row">
+                  <span class="chrome-label">安装路径：</span>
+                  <span id="chrome-path-text" class="chrome-value">-</span>
+                </div>
+                <div class="chrome-info-row">
+                  <span class="chrome-label">版本：</span>
+                  <span id="chrome-version-text" class="chrome-value">-</span>
+                </div>
+              </div>
+              <div class="chrome-actions">
+                <button id="btn-chrome-download" class="primary-btn">🌐 打开 Chrome 官方下载</button>
+                <button id="btn-chrome-select" class="action-btn">📂 手动选择 Chrome 路径</button>
+                <button id="btn-chrome-redetect" class="action-btn">🔄 重新检测</button>
+              </div>
+              <div class="setting-row" style="margin-top: 16px;">
+                <label>代理验证目标</label>
+                <select id="set-net-test-host" class="set-input">
+                  <option value="example.com">通用网站（example.com，默认，判断代理是否生效）</option>
+                  <option value="www.google.com">Google（严格，仅保留能访问外网的代理）</option>
+                  <option value="chatgpt.com">ChatGPT（严格，需过 Cloudflare 的代理）</option>
+                </select>
+              </div>
+              <div style="margin-top: 8px; font-size: 11px; color: var(--text-dim);">
+                💡 默认用 example.com 验证「代理是否真正生效（出口 IP 是否为代理 IP）」。选 Google/ChatGPT 严格模式时，免费代理大多过不了风控会被筛掉，要稳定访问外网请用付费/住宅代理。
+              </div>
+            </div>
+            <!-- 关于 -->
+            <div class="tab-panel" data-panel="about">
+              <div class="about-info">
+                <h3>浏览器环境指纹插件</h3>
+                <p>版本 2.4.4</p>
+                <p>基于真实 Chrome + CDP 指纹注入的多身份环境管理工具</p>
+                <p>指纹引擎：20+ 维度覆盖（UA/Platform/WebGL/Canvas/时区/语言/硬件等）</p>
+                <p>代理隔离：一环境一独立内核通道 + 独立节点 + 独立出口 IP（对标指纹浏览器）</p>
+                <p>支持：身份隔离 / 一键换 IP / 选节点 / 热切换 / 代理池 / 订阅节点 / 主题切换</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除确认弹窗 -->
+  <div id="confirm-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content modal-small">
+      <div class="modal-header">
+        <h2 id="confirm-title">确认删除</h2>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-message">确定要删除这个环境吗？此操作不可撤销。</p>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-confirm-cancel" class="action-btn">取消</button>
+        <button id="btn-confirm-ok" class="danger-btn">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 指纹核实弹窗 -->
+  <div id="verify-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content modal-small">
+      <div class="modal-header">
+        <h2>环境切换核实</h2>
+      </div>
+      <div class="modal-body" id="verify-body"></div>
+      <div class="modal-footer">
+        <button id="btn-verify-close" class="primary-btn">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 更换代理弹窗 -->
+  <div id="switch-proxy-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content modal-small">
+      <div class="modal-header">
+        <h2>🌐 更换代理</h2>
+        <button id="btn-switch-proxy-close" class="modal-close">×</button>
+      </div>
+      <div class="modal-body" id="switch-proxy-body">
+        <p style="margin-bottom: 12px;">从代理池自动测试并切换到可用代理（无需新建环境）：</p>
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <button id="btn-switch-overseas" class="primary-btn" style="justify-content: flex-start; padding: 12px;">
+            🌍 切换到海外可用代理（推荐）
+            <span style="font-size: 11px; opacity: 0.8; margin-left: auto;">自动测试海外代理并切换</span>
+          </button>
+          <button id="btn-switch-all" class="action-btn" style="justify-content: flex-start; padding: 12px;">
+            🌐 切换到任意可用代理
+            <span style="font-size: 11px; opacity: 0.8; margin-left: auto;">不限制地区，自动测试全部代理</span>
+          </button>
+        </div>
+        <div id="switch-proxy-result" style="margin-top: 12px; font-size: 12px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 环境节点选择弹窗（v2.4：每个环境独立选订阅节点 → 独立出口 IP） -->
+  <div id="node-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content" style="max-width: 620px;">
+      <div class="modal-header">
+        <h2>📋 为该环境选择节点</h2>
+        <button id="btn-node-close" class="modal-close">×</button>
+      </div>
+      <div class="modal-body" style="max-height: 65vh;">
+        <div id="node-current" style="font-size:12px; margin-bottom:8px; color:var(--text-dim);"></div>
+        <div id="node-search-row" style="margin-bottom:8px;">
+          <input type="text" id="node-search" class="search-input" placeholder="搜索节点名称/地区…" style="width:100%;">
+        </div>
+        <div id="node-list" style="max-height:340px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px;"></div>
+        <div id="node-result" style="margin-top:10px; font-size:12px; line-height:1.6;"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-node-cancel" class="action-btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 内核节点切换弹窗 -->
+  <div id="core-node-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content" style="max-width: 620px;">
+      <div class="modal-header">
+        <h2>🔄 切换内核节点</h2>
+        <button id="btn-core-node-close" class="modal-close">×</button>
+      </div>
+      <div class="modal-body" style="max-height: 65vh;">
+        <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px; font-size:12px; flex-wrap:wrap;">
+          <label>节点组</label>
+          <select id="core-node-group" class="set-input" style="width:180px;"></select>
+          <span id="core-node-current" style="color:var(--text-dim);"></span>
+        </div>
+        <div id="core-node-list" style="max-height:320px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px;"></div>
+        <div id="core-node-result" style="margin-top:10px; font-size:12px; line-height:1.6;"></div>
+        <div style="margin-top:10px; font-size:11px; color:var(--text-dim); line-height:1.6;">
+          💡 切换后出口 IP 会立即变为新节点的 IP。若某节点访问外网失败，可切换其他地区节点重试。
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-core-node-cancel" class="action-btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导入订阅弹窗 -->
+  <div id="subscribe-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content" style="max-width: 640px;">
+      <div class="modal-header">
+        <h2>📡 导入订阅</h2>
+        <button id="btn-subscribe-close" class="modal-close">×</button>
+      </div>
+      <div class="modal-body" style="max-height: 70vh;">
+        <p style="margin-bottom: 8px; font-size: 13px;">粘贴机场/代理商的 Clash 订阅链接（含 token），插件内置开源代理内核自动解析并本地运行，<b>无需安装 Clash Verge 等外部软件</b>。</p>
+        <div style="margin-bottom:10px; padding:8px 12px; border-radius:6px; background:rgba(74,124,255,0.10); font-size:11.5px; line-height:1.7;">
+          📌 <b>为什么必须导入订阅？</b>免费代理只能访问普通网站，<b>无法访问 Google / ChatGPT / YouTube</b>。
+          只有订阅节点（付费机场）才能真正访问外网。订阅链接在机场官网「一键订阅 / 复制订阅地址」处获取。
+        </div>
+        <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+          <input type="text" id="subscribe-url" class="search-input" placeholder="https://xxx.one/api/v1/client/subscribe?token=..." style="flex:1;">
+          <button id="btn-subscribe-paste" class="action-btn" style="flex-shrink:0;" title="从剪贴板粘贴订阅链接">📋 粘贴</button>
+          <button id="btn-subscribe-fetch" class="primary-btn" style="flex-shrink:0;">解析</button>
+        </div>
+        <div id="subscribe-result" style="font-size: 12px; line-height: 1.6;"></div>
+        <div style="margin-top:14px; padding-top:12px; border-top:1px dashed var(--border);">
+          <div style="font-size:12px; font-weight:600; margin-bottom:6px;">订阅链接打不开？直接粘贴订阅内容</div>
+          <div style="font-size:11px; color:var(--text-dim); line-height:1.7; margin-bottom:6px;">
+            机场域名被 DNS 污染时（如 xxx.one / xxx.com），链接解析会失败。请在浏览器打开订阅链接 → 全选复制 → 粘贴到下面。
+            也支持直接粘节点链接（vmess:// / vless:// / ss:// / trojan:// / hysteria2://），一行一个。
+          </div>
+          <textarea id="subscribe-content" class="set-input" style="width:100%; height:110px; font-family:Consolas,Menlo,monospace; font-size:11px; resize:vertical;" placeholder="粘贴 Clash YAML 或节点链接…"></textarea>
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <button id="btn-subscribe-paste-content" class="action-btn" style="font-size:11px;">📋 从剪贴板粘贴</button>
+            <button id="btn-subscribe-import-content" class="primary-btn" style="font-size:11px; padding:4px 14px;">导入粘贴内容</button>
+          </div>
+        </div>
+        <div style="margin-top: 12px; font-size: 11px; color: var(--text-dim); line-height: 1.6;">
+          💡 说明：本插件内置开源代理内核（mihomo），自动解析订阅并在本地运行，加密节点（hysteria2 / shadowsocks / trojan 等）由内核自动中转。首次导入会自动下载内核（约 18MB），出口 IP 跟随当前选中节点。
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-subscribe-cancel" class="action-btn">取消</button>
+        <button id="btn-subscribe-import" class="primary-btn" disabled>导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 首次使用欢迎弹窗 -->
+  <div id="welcome-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content" style="max-width: 600px;">
+      <div class="modal-header">
+        <h2>欢迎使用 浏览器环境指纹插件</h2>
+      </div>
+      <div class="modal-body" style="max-height: 60vh;">
+        <div class="welcome-content">
+          <h3>📌 这是什么？</h3>
+          <p>本应用为真实 Chrome 浏览器添加多身份环境管理能力。每个环境拥有独立的浏览器指纹（UA、时区、语言、硬件、GPU 等 20+ 维度），实现身份隔离。</p>
+
+          <h3>🚀 如何使用？</h3>
+          <ol>
+            <li>在主界面点击「+ 新建环境」创建多个身份环境</li>
+            <li>点击「🌐 启动」打开 Chrome（指纹自动注入）</li>
+            <li>点击「🔄 换环境」一键切换指纹（无需关闭浏览器）</li>
+            <li>在「设置」中配置代理、时区、主题等</li>
+          </ol>
+
+          <h3>⚠️ 注意事项</h3>
+          <ul>
+            <li>需要本机已安装 Google Chrome 浏览器</li>
+            <li>每个环境使用独立的浏览器数据目录（Cookie/书签/密码完全隔离）</li>
+            <li>指纹注入通过 CDP 协议实现，启动/切换时会自动验证</li>
+            <li>免费公共代理 IP 不稳定，建议替换为付费代理</li>
+          </ul>
+
+          <h3>📋 免责声明</h3>
+          <p style="font-size: 11px; color: var(--text-dim);">
+            本软件仅供合法用途使用。用户需遵守所在地区的法律法规，不得用于任何违法活动。开发者不对用户的使用行为承担任何责任。使用本软件即表示您已知悉并同意上述条款。
+          </p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-welcome-agree" class="primary-btn" style="width: 100%;">我已知悉全部信息，同意使用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新手引导浮层 -->
+  <div id="guide-overlay" class="hidden" style="position:fixed;top:0;left:0;width:100%;height:100%;z-index:1000;">
+    <div id="guide-highlight" class="guide-highlight"></div>
+    <div id="guide-popover" class="guide-popover">
+      <div class="guide-content">
+        <h3 id="guide-title"></h3>
+        <p id="guide-text"></p>
+        <div class="guide-dots" id="guide-dots"></div>
+        <div class="guide-actions">
+          <button id="btn-guide-skip" class="action-btn" style="font-size: 11px;">跳过引导</button>
+          <button id="btn-guide-prev" class="action-btn" style="font-size: 11px;">上一步</button>
+          <button id="btn-guide-next" class="primary-btn" style="font-size: 12px; padding: 4px 16px;">下一步</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="index.js" defer></script>
+</body>
+</html>

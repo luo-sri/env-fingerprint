@@ -1,0 +1,689 @@
+# PROJECT_PROGRESS_LOG — 进度日志
+
+## 2026-09-18 v2.3.2 代理地区补全 + 健康维护 + 全局代理
+### 背景（用户三项需求）
+1. 代理列表没有 IP 所属地区 → 无法判断地理位置/按地区筛选
+2. 代理有效时间过短、频繁失效 → 要延长有效期或自动检测/补充/轮换
+3. 无法像 VPN 一样让窗口（浏览器等应用）全局访问外网 → 要系统级流量转发
+
+### 现状摸底（关键发现）
+- 用户代理池 37 个全是**免费代理**（source=ai），**未导入任何订阅**（subscriptions=0）→ 这是"有效期短"的根本原因
+- 4 个代理缺地区；环境 3/4 绑定的旧免费代理已失效且 region 为空
+- 当前环境**无管理员权限** + 无 wintun.dll → TUN 模式无法直接使用
+
+### 完成
+1. **需求1 地区信息**：新增 `tagProxyRegions()`（ip-api 批量，含 city）；映射改基于 countryCode（覆盖 100+ 国家）；启动自动补全 + 「🌍 补全地区」按钮；UI 显示「国家-城市」
+2. **需求2 健康维护**：新增 `maintainProxyPool()` + 10 分钟定时任务；抽样并发检测 → 连续失败≥2 次剔除 → 可用<5 时自动同步补充；「🩺 健康维护」按钮
+3. **需求3 全局代理**：Windows 系统代理（注册表 + WinINet 刷新）；IPC globalProxyStatus/Enable/Disable；开启前备份、关闭/退出时恢复；UI 开关
+
+### 实测
+- 需求1：37 个代理中 4 个缺地区 → **全部补全**（含城市，如 瑞士-休倫堡）
+- 需求2：检测 20 个样本，可用 18 个（90%），耗时 6.6 秒，失效项正确识别
+- 需求3（完整流程）：开启后**普通 Chrome（无 --proxy-server）出口 IP = 内核出口 IP = 203.0.113.17**，Google 加载成功（141737 字节）；关闭后系统代理恢复 ProxyEnable=0
+- 单元测试 24/24 全绿
+
+### 关键经验
+- **TUN 模式需管理员权限 + wintun.dll**，当前环境无法使用 → 采用**免权限的 Windows 系统代理方案**（注册表 + `InternetSetOption` 刷新），已满足"浏览器等应用全局访问外网"
+- **系统代理变更必须调用 WinINet `InternetSetOption`（39=SETTINGS_CHANGED, 37=REFRESH）**，否则应用不会立即感知
+- **修改系统代理必须备份 + 提供恢复 + 退出自动关闭**（否则用户忘关会断网）
+- ip-api 免费版 city 字段部分 IP 为空（数据中心 IP），UI 已做降级显示（只显示国家）
+
+## 2026-09-18 v2.3.1 确保启动的浏览器网络可用
+### 背景
+- 用户诉求："继续帮我进行修复优化，确保启动的浏览器的网络是可以使用的"。
+- 前序：v2.3.0 已实现内置 mihomo 内核 + 订阅导入，但"启动浏览器"链路上仍有 4 个会导致无网络的风险点。
+
+### 根因（4 个风险点）
+1. **内核未运行时不检查**（最致命）：应用重启后内核未恢复时，订阅代理指向 127.0.0.1:7897 但无人监听 → 浏览器完全没网络。`chrome:launch` 与 `chrome:switchEnv` 均缺此检查。
+2. **订阅代理不被优先**：订阅代理 `_testResult='unknown'`，原逻辑只筛 `'ok'` → 被标记 ok 的失效免费代理抢先。
+3. **出口 IP 查询 bug**：手动 CONNECT + TLS 时，CONNECT 响应与 ServerHello 同包到达，原实现丢弃响应头之后数据 → TLS 握手失败、出口 IP 恒为空。
+4. **检测目标不匹配**：订阅代理（付费翻墙）仍用 example.com 验证，无法反映真实翻墙能力。
+
+### 完成
+1. 新增 `ensureCoreRunning()` + `syncSubscriptionProxyPort()`：启动前自动恢复内核并同步端口；pinned 订阅代理内核起不来时给明确指引
+2. 订阅代理优先选择（订阅 → 预测试通过免费 → 其余），重试也优先订阅代理
+3. 修复 `currentEgressIp`：`sock.unshift(rest)` 把 CONNECT 响应后剩余字节交给 TLS 层
+4. 新增 `checkProxyUsable()` 统一检测入口（订阅代理走内核状态 + 出口 IP），接入 checkProxy/checkAllProxies/proxypool:test
+5. 订阅代理联网检测改用 google.com（严格验证翻墙）
+6. 新增内核节点切换 UI（代理池「🔄 节点」按钮 + 弹窗，标注推荐/专线，点击切换并显示出口 IP）
+7. 版本号 2.3.0 → 2.3.1
+
+### 实测（端到端，含铁证）
+- **Google 加载成功**：标题 "Google"，115072 字节
+- **ChatGPT 加载成功**：标题 "ChatGPT: Chat, Work, Create & Code with AI"，319973 字节
+- 切换到 IEPL 专线节点后 Google 仍正常（115127 字节）
+- **出口 IP 一致性铁证**：浏览器出口 IP 203.0.113.18 == 内核出口 IP 203.0.113.18
+- 节点可用性（某机场）：IEPL 专线 ✅ 稳定、TW 台湾 ✅；部分 hysteria2 节点 ❌ 不可达
+- 单元 24/24 全绿
+
+### 关键经验
+- **出口 IP 查询必须处理 CONNECT 响应与 TLS 数据同包到达的情况**（unshift 剩余字节），否则握手失败
+- **某机场订阅的 hysteria2 节点多数不可达，IEPL 专线（ss 协议）稳定** → UI 已标注"专线/推荐"引导
+- 测试用 curl 传含 emoji 的节点名到 execSync 会编码乱码（GBK）→ 改用 Node 原生实现
+
+## 2026-08-30 v2.3.0 内置代理内核 + 同步提速 + 订阅导入
+### 背景
+- 用户反馈 4 项：① 同步代理无进度条、太慢、免费 IP 少且短命 ② 国外代理启动后连国内/国外网络都访问不了 ③ 想要能访问 ChatGPT/Google 的稳定国外代理 ④ 付费订阅链接（机场域名，Clash 格式）要能解析导入并标"订阅"区分。
+- **关键转折**：用户明确"我用 Clash Verge 的话还做这个项目干嘛，就是不想用 Clash Verge 也能实现稳定代理 + 更新指纹/机器码" → 方案从"依赖 Clash Verge 中转"改为"**内置代理内核**"（对标 AdsPower/比特浏览器）。
+
+### 根因定位
+1. **同步慢**：TCP 快速筛选对死代理等满 8s 超时 + 样本 2000 + 并发 50 → 最坏 320s。
+2. **国外代理访问不了**：免费代理时效分钟级（同步时"可用"几分钟后失效）+ 验证目标 example.com 太宽松（能转发 ≠ 能翻墙）+ 免费 IP 段被 Google/Cloudflare 风控拉黑（历史实测 0/7、0/10 失败）。
+3. **订阅无法直连**：订阅是 Clash 格式，35 节点全是 hysteria2（UDP/QUIC）+ shadowsocks（加密），**无 HTTP/SOCKS 明文节点**，Chrome `--proxy-server` 只吃明文代理 → 需协议内核。
+
+### 完成
+1. 同步进度条可视化（`<progress>` 分阶段百分比）+ 提速（超时 8s→2.5s、并发 50→100、样本 2000→1500），实测 87 秒
+2. **内置 mihomo 内核**（`src/controller/proxy-core.js`）：下载（GitHub 官方→gh-proxy.com 镜像回退）→ PowerShell 解压 → 子进程管理 → 节点切换 API → 出口 IP 多服务查询
+3. 订阅导入自动拉起内核（`proxypool:importSubscription`），生成"订阅"代理（127.0.0.1:7897 固定端口）
+4. 新增 IPC：coreStatus/coreDownload/coreGroups/coreSwitchNode/coreStop
+5. 应用重启自动恢复内核 + 同步代理池订阅代理端口
+6. 新增 `src/controller/subscription.js`（三种格式解析 + 地区推断）
+7. UI：「导入订阅」弹窗 + 内核下载进度 + 内核状态栏 + 「订阅」紫色标签
+8. electron-builder extraResources 打包内核 + 开发/打包路径适配
+
+### 实测（决定性）
+- **内核 + 订阅成功访问外网**：出口 IP 203.0.113.19（美国加州圣荷西），Google/ChatGPT/YouTube CONNECT 全部 OK（1-4ms）
+- 节点切换 API 正常（"节点选择"组 39 节点，各节点 Google 均 OK）
+- 单元 24/24 全绿（原 18 + 订阅 6）
+
+### 关键结论
+- **内置内核方案成立**：不依赖 Clash Verge，插件自解析订阅 + 自跑内核 + 稳定访问外网（付费订阅节点）
+- 免费代理无法稳定访问 ChatGPT/Google（客观现实，非 bug）
+- 指纹/机器码更新为项目 v2 核心功能（已具备），与内核代理独立
+
+## 2026-08-14 v2.2.11 修复地区标注 + 海外代理标签
+### 背景
+- 用户反馈：换海外 IP 无 IP、地区不显示、名称无地区、标签未绑定、要能打开 ChatGPT/Google。
+
+### 根因
+- 同步时 region 标注用「通过代理访问 v4.ident.me」拿出口 IP，免费代理时效短导致 TLS 被重置 → 标注失败 → region 全空。
+
+### 完成
+1. 标注逻辑改为直接查代理 IP 归属地（ip-api.com 批量接口）
+2. 代理名称带地区（"美国 代理-1"）
+3. 立即给现有代理池标注（tag-region-now.js）：7 个海外正确标注
+
+### 实测
+- 5/7 海外代理当前可用（能访问 example.com，隐藏真实 IP）
+- 访问 Google/ChatGPT 0/7 失败（免费 IP 段被风控拉黑，客观现实）
+
+### 结论（诚实告知用户）
+- 海外代理能"隐藏真实 IP"（出口 IP 是海外），但免费代理无法访问 ChatGPT/Google，需付费代理。
+
+## 2026-08-14 v2.2.10 修复出口 IP 显示真实 IP + 确认图标
+### 背景
+- 用户反馈：①检测面板出口 IP 显示真实 IP 而非代理 IP ②确认图标。
+
+### 根因定位（关键）
+- v2.2.9 把验证目标改成 google.com，导致免费代理过不了验证 → checkNetwork 失败 → 降级直连 → 出口 IP 变真实 IP。这是错误方向。
+- 正确逻辑：验证目标用 example.com 判断"代理能否转发"（代理生效则出口 IP=代理 IP），外网可达性独立展示。
+
+### 完成
+1. 验证目标回退 example.com（main.js + cdp-client + UI 下拉）
+2. 检测面板加「配置代理 vs 出口 IP」对比 + 代理状态判断
+3. getFpPanelUrl 把代理 IP 作为 URL 参数传给检测面板
+4. 图标配置确认完整（setAppUserModelId + window/tray/favicon/logo + build icon）
+
+### 测试
+- 实测：可用代理 203.0.113.22:9090 → 出口 IP = 代理 IP ✅
+- 语法通过；单元 18/18
+
+### 关键经验（重要）
+- **验证目标选 example.com 还是 google.com 是两难**：example.com 让代理"生效"（出口 IP=代理 IP）但无法筛出能访问外网的；google.com 能筛出外网代理但导致免费代理全降级直连。正确做法：example.com 做"代理生效"验证 + 外网可达性独立展示，而非一刀切。
+
+## 2026-08-14 v2.2.9 修复图标 + 代理真实可用性
+### 背景
+- 用户反馈：①项目图标对不上 ②海外代理显示可用但访问不了外网（Google/YouTube 无法访问）。
+
+### 根因定位
+1. 图标：frame:false 无边框窗口未设置 AppUserModelId，任务栏显示 Electron 默认图标
+2. 代理"假可用"：同步验证用 example.com（全球可达），代理没真正生效也显示"可用"。实测 10 个"可用"代理访问 Google 全部失败（0/10），免费 IP 段被风控拉黑是客观现实。
+
+### 完成
+1. **图标修复**：加 app.setAppUserModelId('com.mirage.browser')
+2. **验证目标改 google.com**：DEFAULT_NET_TEST_HOST 默认 www.google.com，checkNetwork + UI 下拉同步
+3. **同步标注真实地区**：查出口 IP + 归属地，标注 region（海外/国内）
+
+### 测试
+- 语法通过；单元 18/18
+- 实测：免费代理全部无法访问 Google（0/10），修复后同步会如实筛掉"假可用"代理
+
+### 结论（诚实告知）
+- 免费代理无法保证访问被墙网站，这是客观现实。要稳定访问 Google/YouTube 需付费/住宅代理。
+
+## 2026-08-14 v2.2.8 四项体验修复
+### 背景
+- 用户反馈四个问题：①同步代理无图形化反馈 ②环境不支持编辑换 IP ③代理池 IP 明细看不到 ④不启动浏览器看不出代理可用性。
+
+### 完成
+1. **同步代理图形化反馈**：doProxySync 推送 syncProgress 事件，UI 实时显示进度（获取源/TCP/最终验证/完成统计）
+2. **环境卡片换 IP 按钮**：列表页卡片加「🌐 换IP」，复用更换代理弹窗
+3. **代理池明细**：加 latency + note 标签
+4. **环境 IP 检测**：checkProxy/checkAllProxies IPC + 卡片 IP 状态徽章 + 自动检测 + 检测 IP 刷新按钮
+
+### 测试
+- 语法通过；单元 18/18；集成 33/34（1 项按钮数量断言已更新为 5）
+- 环境 IP 检测验证：环境 1 代理失效（❌）、环境 3 可用（✅ 美国 1007ms）
+
+## 2026-08-14 v2.2.7 环境检测面板首页
+### 背景
+- 用户要求：打开浏览器默认显示指纹、IP、网络可用性、系统配置等信息。
+
+### 完成
+1. **新增 fp-panel.html**：检测面板首页，四大块（出口 IP + 归属地 / 网络可用性 / 系统配置 / 浏览器指纹）
+2. **启动默认打开**：FP_PANEL_URL 全局常量，所有启动点（launch/switchEnv/incognito/switchProxy 重启）默认打开检测面板
+3. **检测后回跳**：cdp-client 新增 navigateTo，checkNetwork 后导航回检测面板
+4. **网络检测加超时**：AbortController 5 秒超时，避免被墙网站挂起
+
+### 测试
+- 端到端验证通过：指纹注入生效（时区/语言/WebGL 均为伪装值）、出口 IP + Canvas 指纹 + 系统配置正常展示
+
+## 2026-08-14 v2.2.6 更换代理 + 海外自动切换
+### 背景
+- 用户反馈：①代理没生效浏览器无法访问 ②要环境页加更换代理功能 ③要海外代理自动测试切换。
+
+### 根因定位
+- 环境 1 绑定了已失效代理 203.0.113.23:3128（NL-荷兰），pinned=true，原逻辑"直接报错不切换"导致浏览器无法访问。这是免费代理时效短 + pinned 死板的叠加结果。
+
+### 完成的修改
+1. **修复 pinned 失效痛点**（main.js chrome:launch）：pinned 代理失效时自动从代理池换可用代理（优先海外），找不到才报错引导
+2. **新增 profiles:switchProxy IPC**：筛选（默认海外）→ CONNECT 测试 → 选可用 → 更新 proxy → 运行中自动重启 Chrome
+3. **UI 更换代理**：详情页「🌐 更换代理」按钮 + 弹窗（海外/全部），doSwitchProxy 展示结果
+4. **preload**：加 profiles:switchProxy 通道
+
+### 测试
+- 语法通过；单元 18/18
+- 核心逻辑独立验证：16 个海外候选中首个即选出可用 NL 代理 854ms
+- 代理池 region 标注：16 海外 + 4 国内 + 19 未标注
+
+## 2026-08-14 海外代理实测 + 真实地区标注
+### 背景
+- 用户要求确认海外代理是否真的可用、是否支持网络访问。
+
+### 实测结果（真实 CONNECT 隧道 + TLS + 出口 IP 验证）
+- **连通性**：26/39 个代理当前可用（66.7%），13 个失效（免费代理时效性）
+- **海外代理确认可用**：约 20+ 个海外 IP 正常访问网络（出口 IP 铁证）
+- 海外分布：香港×3、荷兰×4、美国×4、德国×1、越南×2、英国×1、伊朗×1 等
+
+### 顺手优化
+- 把实测出口 IP 归属地写回代理池 `region` 字段（20 个），让 IP 与时区一致（此前全为"未知"，P2 修复禁用假标注后遗留）
+- 保留脚本：test-overseas-proxy.js、tag-proxy-region.js
+
+### 结论
+- 海外代理确实可用、支持网络访问，但免费代理时效短（分钟级），需定时同步保持新鲜
+
+## 2026-08-14 v2.2.5 指纹检测中心（P0 落地）
+### 背景
+- 按优化路线图 P0，落地「内置指纹检测自测面板」，让用户主动验证指纹伪装效果。
+
+### 完成的修改
+1. **增强指纹检测**（cdp-client.js）：`verifyFingerprint` 新增 Canvas 指纹读取（canvasFp 哈希片段）
+2. **新增主动检测 IPC**（main.js）：`chrome:fpcheck`，对运行中实例全维度检测
+3. **preload.js**：加 `chrome:fpcheck` 白名单通道
+4. **UI 检测入口**（index.html/index.js）：详情页「🔍 指纹检测」按钮 + showFpCheckResult 结果面板（12 维匹配 + Canvas 指纹 + mismatches 明细）
+
+### 测试
+- 语法检查通过；单元测试 18/18
+- 独立脚本验证：Canvas 指纹读取在注入脚本环境下正常（110ms，未卡死）
+- 集成测试启动步骤超时 = 免费代理失效（checkNetwork 慢+重试 > 10s），非代码回归
+
+## 2026-08-14 v2.2.4 战略分析 + 防检测加固
+### 背景
+- 用户要求对照市面指纹浏览器，分析优化方向、可参考点、问题解决方案，并继续优化项目。
+
+### 市场调研结论
+- 主流产品：AdsPower（内核级 C++）、比特（双内核+群控+RPA）、Multilogin（自研内核+TLS 深度自定义）、MostLogin（三内核+云手机+API 全免费）
+- 技术路线三层：插件层 → 参数替换层（本项目）→ 内核级（顶级产品）
+- 关键趋势：API 调用栈检测、WebGPU 新维度、行为指纹（L5）、移动端云手机
+- 核心共识：指纹参数"自洽性"是命门（交叉验证）
+
+### 本轮完成
+1. **产出 `docs/PROJECT_OPTIMIZATION_ROADMAP.md`**：市面现状 / 项目定位与差距 / P0-P2 优化路线图 / 问题解决方案 / 战略判断
+2. **清除注入痕迹**：移除 `__fpDbg` 调试探针（可枚举暴露）
+3. **修复自洽性 bug**：`connection.downlink` 改为 10~20Mbps 与 `effectiveType='4g'` 自洽
+
+### 测试
+- 语法检查通过；单元测试 18/18 全绿
+
+### 待办（路线图 P0-P2）
+- P0：内置指纹检测自测面板、注入痕迹进一步隐蔽（Symbol 键）
+- P1：行为指纹模拟、住宅代理对接、自洽性细粒度补强
+- P2：内核级改造、移动端云手机、团队协作
+
+## 2026-08-13 v2.2.3 定时自动同步代理池
+### 背景
+- 用户问"有没有长期可用的代理"，实测确认免费代理无长期稳定（时效分钟级），增加定时自动同步缓解。
+
+### 实测数据
+- 18 个同步源：16 个健康（geonode-http、TheSpeedX-socks5 超时为临时波动）
+- 当前代理池：39 个代理全部标记可用（最近同步 17:35）
+
+### 完成的修改
+1. **同步逻辑提取**：`proxypool:sync` handler 的 200 行逻辑提取为 `doProxySync()` 函数，赋值给模块级 `syncProxyPool`
+2. **定时自动同步**：`initComponents` 启动定时器（默认 30 分钟间隔，从 settings 读 `autoSyncEnabled`/`autoSyncInterval`）；启动后延迟 60 秒检测代理池过期则初始同步；`before-quit` 清理定时器
+3. **UI 配置**：「IP 代理池」页新增「定时自动同步」开关 + 间隔下拉（15/30/60/120 分钟）
+4. **保留脚本**：`tests/integration/test-sources-health.js`（源健康检查）
+
+### 测试
+- 语法检查通过；单元测试 18/18
+- 集成测试 31/34（2 项失败 = 测试代理 203.0.113.23:3128 免费代理失效 CONNECT 超时，非代码回归）
+
+## 2026-08-13 v2.2.2 修复验证目标回归 + 全面检查
+### 背景
+- 用户要求：以后每次对话都实时记录进度（已写入用户级记忆）；本轮全面检查项目问题并直接修复 + 测试校验。
+
+### 检查结果
+1. **语法检查**：src + tests 全部 42 个 JS 文件通过
+2. **单元测试**：18/18 通过
+3. **代码审查**：空 catch 均为资源清理（合理）；preload 通道完整；profile-manager/chrome-launcher/cdp-client 无功能性问题
+
+### 发现并修复的问题
+1. **🔴 核心功能回归（v2.2.1 引入）**：代理验证目标一刀切改为 chatgpt.com，导致免费代理被 Cloudflare 全部拦截、代理池清空。
+   - 修复：恢复 example.com 默认 + 支持 `settings.netTestHost` 可配置切换（UI 加「代理验证目标」下拉：通用/严格 ChatGPT/Google）
+2. **版本号不一致**：index.html 关于页显示 2.1.0，实际 2.2.0 → 统一为 2.2.0
+
+### 测试校验
+- 语法检查：通过
+- 单元测试：18/18 全绿
+- 集成测试（simulate-click）：34/34 全绿，关键验证：
+  - 指纹验证 matched:true（mismatches:[]）
+  - 联网检测通过（Example Domain，证明恢复 example.com 后免费代理可用）
+  - 热切换、代理、Chrome 启动/关闭全部正常
+
+### 记录
+- 详细变更见 PROJECT_CHANGELOG.md v2.2.2
+
+## 2026-08-13 v2.2.1 代理验证目标改为 ChatGPT + 交接文档
+### 背景
+- 用户计划切换软件继续开发，要求完成未完成任务并生成进度+待办文档。
+- 实测 9 个免费代理全部能访问 example.com 但全部无法访问 ChatGPT（Cloudflare 拦截免费代理 IP）。
+
+### 完成
+1. **代理验证目标统一改为 chatgpt.com**：
+   - `main.js`：`NET_TEST_HOST = 'chatgpt.com'`（SOCKS/HTTP CONNECT 隧道验证全部走 chatgpt.com）
+   - `cdp-client.js`：`checkNetwork` 默认 URL 改 `https://chatgpt.com/`
+2. **语法检查通过 + 单元测试 18/18 通过**
+3. **生成交接文档 `docs/PROJECT_HANDOFF.md`**：完整记录项目现状、已完成里程碑、待办事项、技术架构、运行命令、关键坑、已知限制。
+
+### 待办（换软件后继续，详见 PROJECT_HANDOFF.md 4.1）
+- ⚠️ chatgpt.com 验证目标未跑端到端回归；免费代理将被 Cloudflare 全部拦截，需用户决策（付费代理 / 双标准开关 / 回退 example.com）
+
+### 风险提示
+- 以 chatgpt.com 为唯一验证标准后，免费代理池将清空（Cloudflare 拦截），这是免费代理固有特性，代码无法绕过。
+
+## 2026-08-05 第一轮
+### 完成
+- 接收并锁定《AI Agent 项目开发总执行规范》
+- 初始化 .workbuddy/memory 项目记忆
+- 接收用户需求：多身份指纹隔离浏览器（一键切换指纹/机器码/IP）
+- 完成市场调研（实际联网检索，见 docs/MARKET_RESEARCH.md）：
+  - 开源：MeowHide、undetectable-fingerprint-browser、GeekezBrowser、chenyk2016/fingerprint-browser、CloakBrowser、Wexond
+  - 商业：AdsPower、比特浏览器、行业防关联共识
+- 环境检查：Node 22.22.2 ✓、npm 10.9.7 ✓、D盘剩余 1.3TB ✓
+- 关键决策 D1~D8（见 PROJECT_DECISIONS.md）
+- 创建 package.json + .npmrc（npmmirror 镜像）
+- 后台安装 electron + playwright-core（进行中）
+- 创建项目文档：BRIEF/ARCHITECTURE/TASK_TREE/DECISIONS/SKILLS/CHANGELOG/TEST_REPORT/ISSUES/PROGRESS_LOG/MARKET_RESEARCH
+
+### 下一步
+- 确认 Electron 安装结果与版本
+- 编写主进程骨架（main/window/tabs/store/logger/协议）
+
+### 遇到的问题
+- 无
+
+## 2026-08-05 第二轮（修复与全绿）
+### 完成
+- E2E 测试框架重构：playwright `_electron.launch` 与 Electron 43 不兼容（WS 连接后挂起），改为 `child_process.spawn` + 原始 CDP（HTTP /json 发现 target + WebSocket 协议），新增 tests/e2e/cdp-client.js
+- 修复测试模式单实例锁冲突（MIRAGE_USER_DATA 下跳过 requestSingleInstanceLock）
+- 修复 preload 白名单（test:exec 通道）与参数展开（spread）
+- 根因修复（关键）：
+  1. `/fp` 测试页 srcdoc 内联 `</script>` 导致 HTML 解析器提前截断脚本 → 页面 JS 不执行（转义修复）
+  2. Electron 原生 `navigator.userAgentData.getHighEntropyValues` 依赖 UA-CH IPC 永久挂起 → 注入脚本无条件覆盖 userAgentData（不依赖 NavigatorUAData 构造函数存在）
+  3. `tzOffsetMinutes` catch 分支调用已被覆盖的 `getTimezoneOffset` 无限递归卡死主线程 → catch 返回 CFG.tzOffset 兜底
+  4. WebContentsView 刚创建渲染进程未激活时 `webContents.debugger.sendCommand` 挂起 → createTab 流程改为 about:blank → 注入 → 导航
+  5. 分区 session 不认识自定义 mirage:// 协议（渲染进程 loadURL ERR_FAILED）→ 新建 mirage-protocol.js，在默认 session 与每个分区 session 均注册 handler
+  6. mirage:// 协议 handler 用 net.fetch(file://) 受限 → 改 fs.readFileSync 直接返回
+  7. WebRTC sanitize 正则错误（candidate 协议字段在 IP 之前）→ 修正正则；新增 RTCIceCandidate.candidate/RTCSessionDescription.sdp getter 级 sanitize + onicecandidate 属性 setter 拦截
+  8. 代理：`<-loopback>` 是"回环不走代理"（误解）→ proxyBypassRules 置空；proxyRules 格式改 `scheme=host:port`；applyProxy 时序（session 未创建时调用失效）→ proxyReady 缓存 Promise + createTab 在导航前 ensureProxy；Chromium 强制 loopback DIRECT → 代理测试改用局域网 IP
+- 新增浏览器功能（Chrome 对齐）：
+  - 页面右键菜单（链接/图片/编辑/导航/检查元素，context-menu 事件）
+  - Ctrl+F 页面内查找（Electron 43 WebContentsView findInPage 事件不触发 → 用 executeJavaScript DOM 文本查找+高亮，tabs:findJs）
+  - Ctrl+/-/0 页面缩放（webContents.setZoomFactor，缩放指示条）
+- E2E 测试扩至 27 项：**27/27 全部通过**；单元测试 17/17 通过
+### 下一步
+- 交付最终汇报与使用教程
+
+## 2026-08-05 第三轮（Chrome 风格改造 + 环境可视化修复）
+### 背景
+用户反馈两个问题：(1) 点击"一键切换环境"无任何提示；(2) 首页"当前身份环境"不显示具体信息。同时要求界面按最新版 Google Chrome 全面改造。
+### 根因定位（5 个）
+1. **mirage:// 协议不支持静态资源**：`mirage://newtab/pages.js` 被 handler 当作页面（读 newtab.html）返回 → 内部页 JS 加载失败 → `window.Pages` undefined → 页面脚本中断 → 身份信息渲染不出、切换按钮静默 return。**修复**：mirage-protocol.js 按扩展名分发 js/css/html/json/图片（带路径穿越防护）。
+2. **newtab 用 `profiles:list[0]` 猜测身份**：多身份时显示错误。**修复**：新增 `profiles:current` IPC（event.sender.session → SessionManager.profileIdForSession 反查所属身份），newtab/fpcheck 改用真实身份。
+3. **fp-gen.js `language='auto'` 未排除** → 生成 `languages=['auto','auto']`。**修复**：判断加 `!== 'auto'`；ProfileManager 构造时自愈存量数据。
+4. **tabs:state 事件丢失**：createWindow 不等待 UI 就绪就 createTab，事件早于 chrome.js 订阅发送。**修复**：新增 `tabs:state:get` 主动拉取 + 先订阅后拉取。
+5. **切换结果无可视化**。**修复**：新增环境切换结果弹窗（10 项参数：机器码/UA/时区/语言/屏幕/硬件/WebGL/代理/IP轮换）。
+### Chrome 风格改造（chrome.html/css/js 全量重写）
+- 无边框窗口（frame:false）+ 自绘标题栏（拖动区/窗口按钮/双击最大化）
+- Chrome 圆角标签条 + 新标签按钮 + Material 蓝主题
+- omnibox 胶囊地址栏（站点图标/🔒/书签星标/历史搜索下拉）
+- 身份头像按钮 + ⚡换环境 + ⋮ 主菜单（完整功能：历史/下载/书签/缩放/全屏/打印/开发者工具/设置等）
+- 书签栏（Ctrl+Shift+B）+ 动态外壳高度（ui:chromeHeight）
+- 完整快捷键体系
+### 新标签页重构
+身份环境卡片 12 项参数 + 切换状态条 + 查出口IP；错误不再静默吞掉。
+### 测试
+- 单元：17/17 通过
+- E2E：新增 2 项 UI 回归 → **29/29 全部通过**（含首页身份详情 12 项、切换弹窗 10 项）
+### 下一步
+- 交付最终汇报与使用教程（更新）
+
+## 2026-08-06 第四轮（浮层独立化 + 设置中心完善 + QA 双角色审查）
+### 用户反馈
+界面被遮挡、按钮无法点击、设置无返回按钮、导航栏标签灰色。要求完善：收藏书签、搜索引擎设置、下载历史面板、环境设置（自动/手动/自定义/历史）、IP（直连/代理）、时区默认中国+中文可手动切换；并要求"项目审核总经理+体验员"双角色审查、模拟手动点击测试、反复优化。
+### 完成
+1. **浮层独立窗口化**：菜单/弹窗/下拉改独立 BrowserWindow（ui-popup.js + popup.html），解决 WebContentsView 遮挡；showPopup 先 await hideAll 修竞态
+2. **设置中心重写**：搜索引擎（含自定义）、主页、时区（Asia/Shanghai 默认）、语言（zh-CN 默认）、IP 代理模板、环境模式、切换历史
+3. **新功能**：隐身窗口（临时身份）、书签打开、查找方向、标签页快捷键（before-input-event）
+4. **QA 双角色审查**：审核总经理（主进程 17 项）+ 体验员（UI 20 项）→ 合并去重修复，含 P0 安全（preload 隔离）
+5. **模拟手动点击测试** interact-test.js（Input.dispatchMouseEvent 真实点击）10/10
+### 测试
+单元 17/17、E2E 31/31、交互点击 10/10 全绿
+### 下一步
+交付最终汇报
+
+---
+
+## 2026-11-02 v2.4.0（核心需求攻坚：一个环境 = 一台独立设备 = 一个独立 IP）
+
+### 用户原始诉求
+> "我的代理 IP 不能生效，我要的就是像一个虚拟机一样，可以新建不同的环境代理，一个环境就是一台虚拟机相当于一个单独代理 IP，单独的设备的浏览器。可以参考那些市面上的指纹浏览器一样帮我优化本项目。"
+
+### 根因定位（为什么"代理不生效"）
+1. **所有环境共用内核 mixed-port(7897) + 一个全局节点组** → 改一个节点全体一起变，根本做不到一环境一 IP；
+2. **Chrome `--proxy-server` 不支持 URL 内嵌账号密码** → 需要认证的住宅/付费代理要么弹原生认证框、要么直接不生效；
+3. **只看 CONNECT 200 就判定"代理可用"** → 大量代理"看起来成功、实际走直连"，真实 IP 泄漏；
+4. **设置里的"手动代理"只写 settings，没有任何环境使用它** → 用户以为配了代理，实际直连；
+5. **无痕环境直接复制源环境的 proxy.channel** → 两台浏览器抢同一个端口 = 同一个 IP；
+6. 通道配置重复累积、每次热加载都白跑一次；换 IP 只试一个节点，节点抖一下就失败。
+
+### 架构改造
+- 新增 `src/controller/proxy-channel.js`（每环境独立通道管理器）：在 mihomo 里为每个环境生成**专属 listeners 入站端口**（41000-42999）+ **专属 select 节点组**（env-<key>），一个环境一套，互不干扰；
+- 新增 `src/controller/proxy-relay.js`（环境级本地代理中继）：本地免认证端口，代补 `Proxy-Authorization` / SOCKS5 认证，解决 Chrome 不能带认证的问题；
+- 新增 `src/controller/egress.js`（出口 IP 取证）：CONNECT 隧道 → TLS → 真实 HTTPS GET 回显 IP，只有"出口 IP 变了"才算代理生效；
+- `main.js` 重写 `prepareProxy / preparePlainProxy / getActiveProxy / chrome:launch / chrome:switchEnv / profiles:switchProxy / profiles:setNode / profiles:proxyNodes / profiles:checkProxy / profiles:checkAllProxies`，新增 `profiles:applyManualProxy`、`proxypool:importContent`、本地检测面板服务（127.0.0.1 随机端口）；
+- `chrome-launcher.js` 增加泄漏防护 flag：`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--dns-prefetch-disable`、`--disable-quic`、`--proxy-bypass-list=127.0.0.1;localhost`；
+- 启动浏览器时做**双重取证**：出口 IP 为空或等于本机 IP → 直接关闭浏览器并报错，**禁止静默降级直连**（宁可失败也不泄漏真实 IP）。
+
+### UI 改造（对标指纹浏览器操作习惯）
+- 环境卡新增「出口 IP」行 + 徽章直接显示 `✓ 代理已生效 · <IP>`；
+- 卡片「🔄 换IP」改为一键直换（订阅节点优先），结果 toast 回显新 IP + 节点名 + 是否重启；
+- 详情页新增「代理通道」面板：代理方式 / 通道类型 / 通道入口 / 当前节点 / 出口 IP / 本机 IP + 结论条（✓ 已生效 / ✗ 未生效原因）；
+- 详情页新增按钮：🔄 换 IP、📋 选节点（每环境单独选订阅节点，显示"其他 N 个环境在用"）、🔍 检测 IP；
+- 订阅弹窗新增「直接粘贴订阅内容」通道（机场域名被 DNS 污染时兜底），支持 Clash YAML 与 vmess/vless/ss/trojan/hysteria2 链接；
+- `fp-panel.html` 改造：新增「🔗 代理链路」卡（环境/节点/内核端口/本环境入口/期望出口 IP/实际出口 IP/判定），参数改为 env/node/expect/port/corePort。
+
+### 本轮修复的真实 Bug（都有测试兜住）
+1. `proxy-relay` CONNECT 分支：移除 data 监听前没 `pause()`，unshift 回去的字节被 flowing 模式直接丢弃 → TLS 握手数据丢失、隧道建立后立刻不可用；
+2. `proxy-relay` 明文 HTTP 分支：`Proxy-Authorization` 拼在 `\r\n\r\n` 之后（落进 body），上游一律 407 → 认证代理完全不可用；
+3. `proxy-core.buildConfig` 不清空 `this.channels` → 通道重复累积（同环境出现 2~5 条），`syncChannels` 比较永远不等、每次白热加载；
+4. `proxy-channel.switchNode` 只试一个候选节点 → 节点抖动直接"换 IP 失败"；且 `changed` 硬编码看不出"换了个同 IP 的节点"；
+5. `proxy-channel.ensureChannel` 换节点失败后把 `ch.node` 留在死节点上 → 下次启动莫名走死节点（用户感受为"代理又不行了"）；
+6. `chrome:incognito` 复用源环境通道端口 → 两台浏览器同 IP，且不做出口 IP 校验；
+7. `profiles:applyManualProxy` 缺失 → 手动代理填了不生效（新增：出口 IP 取证 → 建中继 → 写入环境 → 重启运行中的浏览器）；
+8. `proxypool:test` 只看 CONNECT → 改为出口 IP 取证；
+9. UI `bootstrap` 每次刷新都全量打网络检测 → 改为仅首次自动、其余手动触发；
+10. `fp-script.js` 的 `sanitizeSdp` 双反斜杠**经核实不是 bug**（模板字符串会消费一层），已实测输出为 `[^\s]+` 且清洗样例正确。
+
+### 测试结果（本轮真实运行）
+| 测试 | 结果 |
+|---|---|
+| `npm test`（unit：fp-gen/core/subscription/channels） | **29/29 通过** |
+| `test-relay.js`（新增，中继 12 项） | **12/12 通过** |
+| `test-channel-e2e.js`（真实内核 + 真实代理） | **11/11 通过** |
+| `test-chrome-channel-e2e.js`（真实 Chrome + CDP） | **6/6 通过** |
+
+决定性证据（真实 Chrome 端到端）：
+```
+浏览器出口 IP = 203.0.113.12 | 节点出口 = 203.0.113.12 | 本机 IP = 203.0.113.13
+✅ 浏览器出口 IP 与节点一致（代理真正生效）
+✅ 浏览器出口 IP ≠ 本机真实 IP（未泄漏）
+✅ 指纹注入未被代理改造破坏
+换节点后重启 → 203.0.113.12 → 203.0.113.14 ✅
+```
+双环境隔离证据：
+```
+环境A 通道 = {"port":41000,"node":"测试节点-B","ip":"203.0.113.14"}
+环境B 通道 = {"port":41001,"node":"池节点8","ip":"203.0.113.15"}
+✅ 两环境端口不同 / 节点不同 / 出口 IP 不同
+✅ 环境A 换 IP 后环境B 出口 IP 未受影响
+```
+
+### 遗留说明
+- 免费代理时效按分钟计，集成测试已改为"先实时取证再断言"，可用节点不足 3 个时自动跳过并给出原因（避免假失败）；
+- 沙箱内无法启动 Electron GUI，改为新增 `tests/unit/channels.test.js` 做静态一致性检查（UI 调用 ↔ preload 白名单 ↔ ipcMain.handle 三方对齐），覆盖历史上"未知通道"类故障。
+
+## 2026-11-02 v2.4.1（代理源扩充：18 → 34，新增国内源与 jsDelivr 镜像）
+
+### 用户原始诉求
+> "那还有免费的海外的代理节点进行获取渠道吗，或者国内的免费的长期的代理节点也可以的，帮我多添加几个渠道进去。"
+
+### 做了什么
+- 源清单从 main.js 内联抽出为独立模块 `src/controller/proxy-sources.js`（34 源 + 5 个解析器）；
+- 新增 jsDelivr 国内镜像源 ×8（绕过 raw.githubusercontent.com 时通时断）、openproxylist API ×2、GitHub 新源 ×3、**国内源 ×3**（geonode 中国区 / 89ip.cn / ip3366.net）；
+- 每源可声明 `cap`（单源配额，防 proxifly 一万条垄断样本）+ `cn`（国内源标记，抽样保底 150）；
+- 新增 `npm run test:sources`（6 项断言，含"关键源必须可达"）。
+
+### 实测（2026-11-02 20:40~21:00）
+| 指标 | 数值 |
+|---|---|
+| 源可达 | 30~33 / 34（个别源偶发超时） |
+| 原始条数 | 6100~6600 |
+| 去重后 | 4500~5100 |
+| 国内源贡献 | 111 条 |
+| 抽样 TCP 握手通过率 | 10%~18%（1200 抽样 → 149~164 通过） |
+| 出口 IP 取证真实可用 | **29 / 120（≈24%）**，http 21 + socks5 8 |
+| 国内源真实可用 | 1 / 120（国内免费代理存活率极低） |
+
+### 客观结论（如实汇报，不粉饰）
+- 免费海外代理**不能稳定翻墙**（Google/ChatGPT 基本连不上），只能满足"换 IP、多开"；
+- 免费国内代理**真实可用但存活率很低**，适合临时应急；
+- 要稳定访问外网，仍须付费订阅 + 内置 mihomo 内核（已验证 IEPL 专线可用）。
+
+## 2026-11-02 v2.4.2（修复出口 IP 取证可能永不返回 → 启动/巡检卡死）
+
+### 怎么发现的
+v2.4.1 收尾跑完整同步模拟时，日志停在「本机出口 IP = ...」之后 **4 分半无输出**、进程不退出。
+加探针重跑发现：每批 20 个代理都恰好耗时 **14.0s = 我设的硬性上限**，说明每批都有代理让
+`egressViaProxy` 超过 14s 还没返回。
+
+### 根因
+1. `sock.setTimeout(ms)` 是 **idle 计时器**，对端每吐 1 个字节就重置 → "慢速滴流/半握手"代理让计时器永不触发；
+2. 2 个 IP 回显服务各拿一份接近完整的预算，串联叠加 → 最坏 ≈ 2×timeout。
+
+### 影响面
+`chrome:launch` / `chrome:switchEnv` / `profiles:checkProxy` / 代理池同步都 `await` 它：
+单次检测 UI 一直转圈、批量同步 `Promise.all` 一个挂住就整轮卡死、启动浏览器长时间无响应。
+
+### 修复
+- `egress.js`：HTTP 隧道与 SOCKS5 握手都加**绝对计时器**；`egressViaProxy` 顶层加 `timeout + 800ms` 硬上限；
+- `main.js` `testProxyUsable`（同步筛选/启动校验/批量巡检共用）加同样的绝对计时器；
+- 新增 `tests/integration/test-egress.js`（`npm run test:egress`，5 项断言：完全静默 / 慢速滴流 / SOCKS5 半握手 / 端口不可达 / 参数缺失）。
+
+### 验证
+| 项目 | 修复前 | 修复后 |
+|---|---|---|
+| 7 个实测卡死代理逐个耗时 | >14s 仍不返回（≥4.5 分钟无输出） | 9.0~9.1s 全部返回 |
+| 每批 20 个取证耗时 | 恒 14.0s（被上限截断） | 9.0~9.8s（自然结束） |
+| 测试 | — | test:egress 5/5、npm test 29/29、test:relay 12/12 |
+
+### 遗留说明
+- 取证超时会牺牲少量"慢但能用"的代理（29 vs 37），换来"一定有返回"，这个取舍对桌面应用是必须的；
+- 若要提高成功率，方向是缩短单服务预算后让第二个回显服务有机会（下一步可做，但会拉长最坏耗时，暂不动）。
+
+## 2026-11-02 v2.4.3（用户 9 项需求：地区/可用性/翻墙诊断/提速/品牌/测速面板/文档/打包/开源）
+
+### 需求与处理对照
+| # | 用户原话要点 | 根因 | 处理 |
+|---|---|---|---|
+| 1 | 同步新代理不显示地区 | 只标前 100 个 + 映射表仅 17 国 | 改用 tagProxyRegions（100+ 国 + countryCode 回退），全量标注；同步后自动补全 |
+| 2 | 显示可用但新建环境检测 IP 失败 | "可用"= 能连 example.com，非"出口 IP 变了" | 同步判据改出口 IP 取证；checkProxy 失败自动救援换代理 |
+| 3 | 海外代理仍打不开 Google/YouTube | 免费代理只做端口转发，出口仍在国内 | 检测页 10 站点实测 + 四档结论，把原因说清楚 |
+| 4 | 换 IP / 换环境太慢 | 换节点串行 4×12s；代理候选串行 8×9s | 节点先并行探活(2s)再切；代理分组并行取证 → 最坏 72s→约 21s |
+| 5 | 启动的是谷歌浏览器不是自己的 | 架构驱动真实 Chrome | 标题品牌化 + 新增 --app 独立窗口模式；文档说明取舍 |
+| 6 | 检测页要海外测速+快捷访问 | — | 10 站点测速 + 打开按钮 + 重测 |
+| 7 | 要完整文档 | — | README + 6 篇 docs + 3 张 SVG 图 + LICENSE + CONTRIBUTING |
+| 8 | 要 Windows 一键安装包 | — | electron-builder → Setup 120MB / Portable 109MB |
+| 9 | 要 GitHub 开源 | — | git 仓库 + .gitignore + fetch-mihomo 脚本 + 发布流程文档 |
+
+### 实测数据
+- 地区标注：6 个取证通过的代理 6/6 标注成功；其中 4 个（柬埔寨/阿塞拜疆/印度尼西亚/瑞士）旧 17 国表里没有 → 旧版必然空白
+- 同步链路：34 源 → 去重 4575 → 抽样 1200（国内 111）→ TCP 通过 164 → 出口取证可用 29（24%）
+- 测试：npm test 29/29、test:relay 12/12、test:egress 5/5
+- 打包：BrowserEnvFingerprint-Setup-2.4.3.exe (120MB)、Portable (109MB)，win-unpacked 内置 mihomo 三件套
+- 打包冒烟：解包版能正常启动（日志出现"初始化完成/启动"），检测页 HTTP 200 / 19KB，含「海外站点连通性」「重测」「10 站点」
+- 踩坑记录：冒烟时必须 `env -u ELECTRON_RUN_AS_NODE` 启动，否则 Electron 退化成 Node 静默退出（与之前已知坑同源）
+
+### 交付物
+- 新增：README.md、LICENSE、CONTRIBUTING.md、.gitignore、.gitattributes
+- 新增：docs/ARCHITECTURE.md、USER_GUIDE.md、MAINTENANCE.md、DEVELOPMENT.md、FAQ.md、RELEASE.md
+- 新增：assets/architecture.svg、flow.svg、ui-overview.svg
+- 新增：scripts/fetch-mihomo.js（新克隆一键下载内核）
+- 修改：main.js / proxy-core.js / proxy-channel.js / chrome-launcher.js / fp-panel.html / index.html / index.js / package.json
+- 版本：2.4.2 → 2.4.3
+
+---
+
+## 2026-11-02 v2.4.4 状态一致性修复 + 提速 + 文件整理 + 交接总表
+
+### 背景（用户第三轮 6 项诉求）
+1. 新建环境时选好了代理，卡片显示却变了、地区没了
+2. 启动浏览器后「代理链路」板块不显示当前地区
+3. 换了环境和 IP，实际出口 IP 还是 `203.0.113.10`；选了海外节点连通性仍 0/9
+4. 卡片点击（启动浏览器 / 换 IP / 换环境）延迟太长
+5. 项目文件太乱，要整理
+6. 要一份完整工作进度表格，方便别的 AI 交接
+
+### 现状摸底（决定性发现）
+- 用户数据目录 `%APPDATA%\浏览器环境指纹插件\mirage-data\`：**只有 1 个环境**（`环境 3`），
+  `mode=pool, pinned=true`，`pool[0] = 203.0.113.24:11680 [CH-瑞士]` —— 这是**免费代理**，不是订阅节点。
+- `proxy-core/subscription.yaml` **不存在** → `hasSubscription() === false` → 订阅通道从未启用。
+- 代理池 20 条全部 `source='ai'`（免费）。
+- 订阅其实一直躺在根目录 `一键配置订阅.js` 里（付费专线订阅），但从来没跑过。
+
+### 实测证据（决定性问题定性）
+`node tests/integration/diag-pool-egress.js` 对 20 个免费代理逐个"出口取证 + 真实访问 Google"：
+
+| 指标 | 结果 |
+|---|---|
+| 能取到出口 IP | 18 / 20 |
+| **能访问 Google** | **0 / 20（全部 ECONNRESET）** |
+| 不同出口 IP | 18 个 |
+| 同一代理多次连接出口 IP | 会变（轮换出口，如 203.0.113.25 两次为 203.0.113.26 / 203.0.113.27） |
+| `203.0.113.10` 来源 | 就是 `203.0.113.24:11769` 这条免费代理的出口 —— 用户看到的正是它 |
+| 代理存活时长 | 同一会话内先探测可用、20 秒后重连即 ECONNRESET |
+
+**结论：用户"选了海外节点还是翻不了墙"不是代码 bug，而是那些"海外节点"是标了国家名的免费代理；免费代理客观无法翻墙。**
+
+### 代码缺陷（顺手挖出来的真 bug）
+1. `applyCandidate()` / `rescuePlainProxy()` 把 `profile.proxy.pool` 覆盖成"实际用到的那条"→ 用户选的订阅节点被销毁 → `isCoreProxy` 恒假 → `shouldUseCoreChannel` 永久失效 → 从此只能走免费代理。**这正是"卡片显示变了、地区没了、换 IP 永远同一个"的根因。**
+2. `prepareProxy()` 在 `ai` 模式下订阅节点失败会**静默降级**到免费代理池，界面上完全看不出来。
+3. `ensureChannel()` 挑节点不看用户选的地区 → 选"美国"被分到"日本"。
+4. `getFpPanelUrl()` 不带 region，`fp-panel.html` 的 `linkInfo()` 也没有地区行。
+5. `getActiveProxy()` 对 relay 通道拿"上游端口"去测（有认证必然 407 → 误判失效 → 反复救援）；对 upstream 通道拿 `127.0.0.1:远端端口` 去测（必然不通）。
+6. `allChannels()` 把明文通道的远端端口（8080/1080）当内核 listener 写进配置；`allocatePort()` 也会复用这种端口。
+7. 订阅抓取只走系统 DNS + 直连 → 机场域名被 DNS 污染（返回投毒 `203.0.113.11`）+ SNI 阻断时永远导入失败。
+
+### 修复
+1. **channel 成为唯一事实来源**：`applyCandidate`/`rescuePlainProxy` 不再覆盖 `pool/mode/pinned`，只记录本次实际使用的代理（`channel.fallback` 标记降级）；失效只写 `_deadAt` 健康标记（10 分钟内不再重复探测，省固定 7s）。
+2. **禁止静默降级**：用户选了订阅节点时节点不通 → 直接报错并提示换节点，绝不偷偷换免费代理；`profiles:switchProxy` 同理。
+3. **地区偏好下传**：新增 `regionHintOf(profile)`，`ensureChannel` 按用户选的地区挑节点，地区不一致时重新挑。
+4. **检测页显示地区**：URL 增加 `region/kind/up`，面板新增「地区」「上游代理」行，入口按通道类型分别显示。
+5. **`getActiveProxy` 按 kind 取正确探测入口**（core→127.0.0.1:corePort，relay→127.0.0.1:localPort，upstream→上游 host:port）。
+6. **`allChannels`/`allocatePort` 只认 `kind==='core'`**，并给端口加 41000–42999 区间校验。
+7. **订阅抓取三层兜底**：直连 → DoH（doh.pub / 360 / alidns 并查，逐个 IP 试）→ 经代理池代理抓取（`fetchViaProxy`）。主进程 `fetchSubscriptionSmart` 会把池里最多 8 个代理传下去。
+8. **提速**：`ensureChannel` 改成"先并行探活（2s / 8 并发）再切 + 取证 6s"，最坏 36s → 约 8s；`verifyFingerprint` 支持 `skipWait`（取证已导航过就不必再等 2s）；`getEgressIp` 20s→12s。
+9. **UI 明确标注**：免费代理标签改「免费·不可翻墙」，新建环境向导提示"当前全是免费代理，访问不了 Google"。
+
+### 验证
+- `npm test`：**37 / 37 全绿**（新增 `tests/unit/proxy-channel-state.test.js` 8 项，钉住"channel 为准"和"端口区间"两个不变量）
+- `node tests/integration/verify-channel-proxy-and-panel.js`（真实 Chrome + 真实代理 + 真实网络）：**8 / 8 通过**
+  - `--proxy-server` 取的是 channel 的上游，不是 pool 里那条假代理
+  - 检测页 link-card 实测渲染：环境 / 节点 / 地区 / 上游代理 / 期望出口 IP / 实际出口 IP / 代理判定「✓ 代理已生效」
+  - 浏览器真实出口 IP ≠ 本机 IP（203.0.113.13）
+- `node tests/integration/diag-pool-egress.js`：20 个免费代理 Google 0/20（客观限制证据）
+
+### 文件整理
+- 删除临时产物：`debug.log`、`e2e-output.log`、`e2e-verify-report.json`、各 `*-result.txt`、`proxy-samples.json`、`working-proxies.json`、`debug-bat.bat`、`fix-desktop-bat.py`
+- 归档到 `_archive/`：`_backup_v1_20260812.zip`、`agent项目开发前置配置.txt`、`project-audit-report/`、`代理池验证报告.md`、35 个历史测试脚本（`_archive/tests-legacy/`）、8 篇重复文档（`_archive/docs-legacy/`）
+- `tests/integration/` 从 46 个精简到 11 个（`package.json` 引用的 + 新验证脚本）
+- `docs/` 从 19 篇精简到 11 篇 + 新增 `PROJECT_STATUS.md`
+- `.gitignore` 增加 `_archive/`
+
+### 交付物
+- 修改：`src/controller/main.js`、`proxy-channel.js`、`chrome-launcher.js`、`cdp-client.js`、`subscription.js`、`src/ui/index.js`、`index.html`、`fp-panel.html`、`package.json`（2.4.4）
+- 新增：`tests/unit/proxy-channel-state.test.js`、`tests/integration/diag-pool-egress.js`、`tests/integration/verify-channel-proxy-and-panel.js`、`tests/integration/verify-subscription-core.js`、`docs/PROJECT_STATUS.md`
+
+### 未解决（需用户配合）
+- **导入订阅**：机场 API 域名被 DNS 污染 + SNI 阻断，本机无任何可用代理，代码三层兜底也取不到。需用户在能访问机场后台的网络下：复制订阅内容 →「📋 粘贴订阅内容」导入，或关闭应用后跑 `一键配置订阅.bat`。
+- GitHub 推送：等仓库地址 + Token。
+
+---
+
+## 2026-12-07 v2.4.5 稳定性加固（地区标注 / 凭据加密 / 写盘自愈 / 批量测试 / 分页）
+
+### 背景
+用户先让我"整体读取分析项目并汇报"，随后要求把分析出的问题**全部修掉**，且"优化前先推理方案可行性，优化后测到没问题为止"。
+
+### 分析阶段实测（修复前）
+| 项 | 数据 |
+|---|---|
+| 单元测试 | 37/37 通过 |
+| 打包产物 | `dist/` 只有 2.4.3，源码 2.4.4 → 装的是旧版 |
+| 运行数据 | 2 个环境均 `mode:none`（直连），代理池 38 条全免费、订阅 0 |
+| 地区标注 | 日志 `tagged:0 total:38 failed:0` 且仅耗时 0.04s（静默失败） |
+| 复跑同一接口 | 30 host → HTTP 200、30/30 success，但耗时 **11.1s** |
+
+### 修复与验证
+1. **地区标注多源降级**（新 `geo.js`）
+   - ip-api（12s、失败重试 1 次）→ country.is（并发 12 补国家）→ 仍失败才写 `errors`
+   - 过滤回环/私网/CGNAT，避免拿 127.0.0.1 去查（订阅代理在池里的 host 就是它）
+   - 真实网络：38/38、797ms；强制 ip-api 失败：country.is 3/3、1.3s
+2. **换 IP 失败引导**：`profiles:switchProxy` 两处失败分支补 `needSubscription`
+3. **凭据落盘加密**（新 `secrets.js` + `SecretStore`）：safeStorage/DPAPI，`profiles/proxypool/settings` 的密码与订阅 token；旧明文兼容
+   - `npx electron scripts/verify-secrets.js` → **10/10 PASS**
+4. **批量测试并发**（新 IPC `proxypool:testAll`）：8 并发 + 进度事件 + 一次写盘
+   - CDP 端到端：38 条 / 28 可用 / **47.5s** / 进度 10 次（旧串行逻辑约 6 分钟）
+5. **存储自愈**：写前备份 `.bak`，读坏自动恢复并修复主文件
+6. **日志轮转**：>5MB 滚为 `controller.log.1`
+7. **代理池分页**：每页 60 条，筛选变化回第 1 页，失败徽章可看原因
+8. **UI 硬编码 2 小时同步移除**：统一由主进程按设置执行
+
+### 测试汇总
+```
+npm test                                       51/51（+14 项）
+npx electron scripts/verify-secrets.js         10/10 PASS
+node tests/integration/test-region-tagging.js  38/38 PASS, 797ms
+CDP: proxypool:testAll                         ok, 28/38, 47.5s
+完整应用启动                                    无 ERROR / 无未捕获异常
+```
+
+### 数据安全
+启动应用验证前已完整备份用户数据到 `.tmp/userdata-backup-20261207`（158MB，含 chrome-profiles）；验证后环境数仍为 2，未丢失。
+
+### 仍待用户
+- 导入订阅（唯一能让"独立海外 IP / 翻墙"真正生效的步骤）
+- 重打包后安装（本次已产出 2.4.5 安装包）
+
+### 追加（同日）：安装包改中文名
+- 用户要求产物名可读、便于辨别 → `artifactName` 改为
+  `浏览器环境指纹插件-安装包-${version}.exe` / `浏览器环境指纹插件-便携版-${version}.exe`
+- 重新打包验证：产物生成正常、解包目录启动冒烟正常（4 进程、初始化完成）；旧英文名 exe 已删；`win-unpacked` 已清（409MB）
+
+### 追加（同日）：开源发布材料
+- 用户要求"按专业开发者标准把项目分析、构造逻辑、图例、截图、二次开发须知、免责声明一起放到 GitHub"，并追加"截图/报告里的 IP 与隐私数据必须打码"
+- **界面截图**：用 CDP 截取 5 个真实界面（列表 / 详情 / 新建向导 / 代理池 / 检测页），截图前在页面层把 IP、代理地址、机器码（含 UUID 截断残留）、显卡型号、Canvas 指纹哈希替换为 `***` / 「已脱敏」，逐张用视觉复核确认无残留
+- **新增文档**：`docs/PROJECT_ANALYSIS.md`（需求拆解 → 分层 → 数据模型 → 三条链路 → 关键决策与代价 → 安全边界 → 质量保障 → 风险 → 演进史）、`DISCLAIMER.md`（性质定位 / 禁止用途 / 第三方组件风险 / 数据与隐私 / 无担保与责任限制）
+- **README 重构**：徽章、界面预览（5 张截图）、「从 0 到 1」构造顺序图（Mermaid）+ 关键取舍、安装包中文名、文档索引补项目分析与免责声明、测试命令补地区标注与凭据加密
+- **脱敏**：`docs/PROJECT_CHANGELOG.md` / `PROJECT_PROGRESS_LOG.md` / `PROJECT_STATUS.md` 中 19 个真实公网 IP 按 RFC 5737 统一替换为 `203.0.113.x`（保留 127.0.0.1 / 私网地址）
+- **二次开发须知**：`docs/DEVELOPMENT.md` 代码地图补 geo / secrets / store / 分页，坑清单补 4.7（存储与加密 3 条）、4.8（地区标注 3 条），测试要求从 29 项更新为 51 项

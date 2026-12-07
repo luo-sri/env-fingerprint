@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 520" width="920" height="520" font-family="Segoe UI, Microsoft YaHei, system-ui, sans-serif">
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/>
+    </marker>
+  </defs>
+  <rect width="920" height="520" fill="#f8fafc"/>
+  <text x="30" y="38" font-size="20" font-weight="700" fill="#0f172a">点「启动」之后发生了什么</text>
+  <text x="30" y="60" font-size="12" fill="#64748b">每一步失败都会中止并给出原因——尤其是出口 IP 校验，绝不允许"看起来成功、实际直连"</text>
+
+  <g font-size="12">
+    <!-- 步骤 -->
+    <rect x="40" y="86" width="180" height="72" rx="9" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="130" y="112" font-size="12" font-weight="700" fill="#1e3a8a" text-anchor="middle">① 准备代理</text>
+    <text x="130" y="132" font-size="10" fill="#3b82f6" text-anchor="middle">订阅节点 / 池代理 / 手动</text>
+    <text x="130" y="147" font-size="10" fill="#3b82f6" text-anchor="middle">并行取证挑一个能用的</text>
+
+    <rect x="248" y="86" width="180" height="72" rx="9" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="338" y="112" font-size="12" font-weight="700" fill="#1e3a8a" text-anchor="middle">② 建专属通道</text>
+    <text x="338" y="132" font-size="10" fill="#3b82f6" text-anchor="middle">内核 listeners 41xxx</text>
+    <text x="338" y="147" font-size="10" fill="#3b82f6" text-anchor="middle">+ env-&lt;key&gt; 节点组</text>
+
+    <rect x="456" y="86" width="180" height="72" rx="9" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="546" y="112" font-size="12" font-weight="700" fill="#1e3a8a" text-anchor="middle">③ 出口 IP 取证</text>
+    <text x="546" y="132" font-size="10" fill="#3b82f6" text-anchor="middle">CONNECT→TLS→HTTPS</text>
+    <text x="546" y="147" font-size="10" fill="#3b82f6" text-anchor="middle">IP 为空 / =本机 → 失败</text>
+
+    <rect x="664" y="86" width="216" height="72" rx="9" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="772" y="112" font-size="12" font-weight="700" fill="#1e3a8a" text-anchor="middle">④ 启动 Chrome</text>
+    <text x="772" y="132" font-size="10" fill="#3b82f6" text-anchor="middle">--user-data-dir 独立目录</text>
+    <text x="772" y="147" font-size="10" fill="#3b82f6" text-anchor="middle">--proxy-server=127.0.0.1:41xxx</text>
+
+    <line x1="220" y1="122" x2="244" y2="122" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+    <line x1="428" y1="122" x2="452" y2="122" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+    <line x1="636" y1="122" x2="660" y2="122" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+
+    <!-- 第二行（反向） -->
+    <rect x="664" y="196" width="216" height="72" rx="9" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="772" y="222" font-size="12" font-weight="700" fill="#5b21b6" text-anchor="middle">⑤ CDP 注入指纹</text>
+    <text x="772" y="242" font-size="10" fill="#7c3aed" text-anchor="middle">addScriptToEvaluateOnNewDocument</text>
+    <text x="772" y="257" font-size="10" fill="#7c3aed" text-anchor="middle">+ Page.reload 立即生效</text>
+
+    <rect x="456" y="196" width="180" height="72" rx="9" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="546" y="222" font-size="12" font-weight="700" fill="#5b21b6" text-anchor="middle">⑥ 二次校验</text>
+    <text x="546" y="242" font-size="10" fill="#7c3aed" text-anchor="middle">浏览器内读出口 IP</text>
+    <text x="546" y="257" font-size="10" fill="#7c3aed" text-anchor="middle">指纹逐项比对</text>
+
+    <rect x="248" y="196" width="180" height="72" rx="9" fill="#f0fdf4" stroke="#bbf7d0"/>
+    <text x="338" y="222" font-size="12" font-weight="700" fill="#166534" text-anchor="middle">⑦ 打开检测页</text>
+    <text x="338" y="242" font-size="10" fill="#22c55e" text-anchor="middle">IP / 归属地 / 指纹</text>
+    <text x="338" y="257" font-size="10" fill="#22c55e" text-anchor="middle">海外站点实时测速</text>
+
+    <line x1="772" y1="158" x2="772" y2="192" stroke="#2563eb" stroke-width="2"/>
+    <line x1="664" y1="232" x2="640" y2="232" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+    <line x1="456" y1="232" x2="432" y2="232" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+
+    <!-- 换 IP / 换环境 -->
+    <rect x="40" y="308" width="400" height="96" rx="9" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="58" y="332" font-size="12" font-weight="700" fill="#0f172a">换 IP（运行中）</text>
+    <text x="58" y="354" font-size="10" fill="#475569">1. 内核 delay 接口并行探活候选节点（各 2s）</text>
+    <text x="58" y="372" font-size="10" fill="#475569">2. 切到最健康的节点 → 出口 IP 复验（必须 ≠ 旧 IP）</text>
+    <text x="58" y="390" font-size="10" fill="#475569">3. Chrome socket 池会复用旧连接 → 必须重启浏览器</text>
+
+    <rect x="466" y="308" width="414" height="96" rx="9" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="484" y="332" font-size="12" font-weight="700" fill="#0f172a">换环境（切到另一个环境）</text>
+    <text x="484" y="354" font-size="10" fill="#475569">1. 目标环境重新分配/复用它的专属通道（端口不同 → IP 不同）</text>
+    <text x="484" y="372" font-size="10" fill="#475569">2. 各自独立的 --user-data-dir，互不干扰 Cookie</text>
+    <text x="484" y="390" font-size="10" fill="#475569">3. 启动后同样做一次出口 IP + 指纹校验</text>
+
+    <rect x="40" y="424" width="840" height="66" rx="9" fill="#fef2f2" stroke="#fecaca"/>
+    <text x="58" y="448" font-size="12" font-weight="700" fill="#991b1b">硬性安全约束（代码里是强制失败，不是警告）</text>
+    <text x="58" y="470" font-size="10" fill="#b91c1c">出口 IP 取不到 / 出口 IP == 本机真实 IP / 浏览器内取证失败 ⇒ 关闭浏览器并返回错误，绝不降级直连（避免真实 IP 泄漏）</text>
+  </g>
+</svg>

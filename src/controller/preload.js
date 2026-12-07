@@ -1,0 +1,43 @@
+/**
+ * preload.js — 浏览器环境指纹插件 安全桥接
+ */
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+const channels = [
+  'profiles:list', 'profiles:getDefault', 'profiles:create', 'profiles:remove',
+  'profiles:update', 'profiles:setDefault', 'profiles:regenerate', 'profiles:rotateProxy', 'profiles:switchProxy', 'profiles:checkProxy', 'profiles:checkAllProxies',
+  'profiles:proxyNodes', 'profiles:setNode', 'profiles:applyManualProxy',
+  'chrome:launch', 'chrome:close', 'chrome:incognito', 'chrome:switchEnv', 'chrome:fpcheck',
+  'chrome:check', 'chrome:selectPath', 'chrome:openDownload', 'chrome:redetect', 'chrome:status',
+  'window:minimize', 'window:close', 'window:maximize',
+  'settings:get', 'settings:set',
+  'util:readClipboard',
+  'proxypool:get', 'proxypool:set', 'proxypool:test', 'proxypool:testAll', 'proxypool:reset', 'proxypool:sync',
+  'proxypool:parseSubscription', 'proxypool:importSubscription', 'proxypool:importContent',
+  'proxypool:coreStatus', 'proxypool:coreDownload', 'proxypool:coreGroups', 'proxypool:coreSwitchNode', 'proxypool:coreStop',
+  'proxypool:globalProxyStatus', 'proxypool:globalProxyEnable', 'proxypool:globalProxyDisable',
+  'proxypool:tagRegions', 'proxypool:healthCheck'
+];
+
+contextBridge.exposeInMainWorld('mirage', {
+  invoke: (channel, ...args) => {
+    if (channels.includes(channel)) return ipcRenderer.invoke(channel, ...args);
+    return Promise.reject(new Error('未知通道: ' + channel));
+  },
+  on: (channel, callback) => {
+    if (channel === 'chrome:exited') {
+      ipcRenderer.on('chrome:exited', (e, profileId) => callback(profileId));
+    }
+    if (channel === 'proxypool:syncProgress') {
+      ipcRenderer.on('proxypool:syncProgress', (e, data) => callback(data));
+    }
+    if (channel === 'proxypool:coreDownloadProgress') {
+      ipcRenderer.on('proxypool:coreDownloadProgress', (e, data) => callback(data));
+    }
+    if (channel === 'proxypool:testProgress') {
+      ipcRenderer.on('proxypool:testProgress', (e, data) => callback(data));
+    }
+  }
+});

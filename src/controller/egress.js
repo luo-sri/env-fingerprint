@@ -1,0 +1,323 @@
+/**
+ * egress.js — 出口 IP 取证模块
+ *
+ * 目的：判定"代理是否真正生效"的唯一可信依据 = 通过该代理链访问公网 IP 回显服务，
+ *       拿到的 IP 必须等于代理/节点 IP，且不等于本机真实 IP。
+ *
+ * 为什么不能只用 CONNECT 200 判断：
+ *   - 大量代理 CONNECT 成功但不真正转发（或返回假 200），
+ *   - fake-ip 模式下 CONNECT 200 也可能是假成功。
+ *   必须走完 TLS + HTTP GET 读到真实回显内容才算"可用"。
+ *
+ * 关键实现细节（踩坑记录）：
+ *   - CONNECT 响应头可能与 TLS ServerHello 在同一个 TCP 包到达，
+ *     必须把响应头之后的剩余字节 unshift 回 socket，否则 TLS 握手丢数据 → 永远拿不到 IP。
+ *   - 多个回显服务 fallback，避免单服务被墙/限流导致误判。
+ */
+'use strict';
+
+const net = require('net');
+const tls = require('tls');
+const http = require('http');
+const https = require('https');
+
+const IPV4_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+// IP 回显服务（纯文本返回，最省事；按成功率排序）
+// 默认只用前 2 个：多个服务 fallback 会成倍拉长"代理不可用"时的判定时间
+// （每个不可用代理最多 2 × 6s，避免 5 个服务 × 8s = 40s 的卡顿）
+const IP_SERVICES = [
+  { host: 'v4.ident.me', path: '/' },
+  { host: 'api.ip.sb', path: '/ip' },
+  { host: 'icanhazip.com', path: '/' }
+];
+const DEFAULT_SERVICES = IP_SERVICES.slice(0, 2);
+
+function pickIp(text) {
+  const m = String(text || '').match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/);
+  return m ? m[0] : '';
+}
+
+/** 在已建立的隧道 socket 上完成 TLS + HTTP GET，返回响应正文 */
+function httpsGetOverSocket(socket, host, path, timeout) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; resolve(v); };
+    let tlsSock;
+    const timer = setTimeout(() => { try { tlsSock && tlsSock.destroy(); } catch (e) {} finish(''); }, timeout || 12000);
+    try {
+      tlsSock = tls.connect({ socket, servername: host }, () => {
+        tlsSock.write(
+          'GET ' + path + ' HTTP/1.1\r\nHost: ' + host +
+          '\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nAccept: */*\r\nConnection: close\r\n\r\n'
+        );
+      });
+      let buf = '';
+      tlsSock.on('data', (d) => { buf += d.toString('utf8'); });
+      tlsSock.on('end', () => { clearTimeout(timer); finish(buf); });
+      tlsSock.on('close', () => { clearTimeout(timer); finish(buf); });
+      tlsSock.on('error', () => { clearTimeout(timer); finish(''); });
+    } catch (e) {
+      clearTimeout(timer);
+      finish('');
+    }
+  });
+}
+
+/** 从 HTTP 响应正文取 body（去掉响应头 + chunked 处理） */
+function bodyOf(raw) {
+  if (!raw) return '';
+  const idx = raw.indexOf('\r\n\r\n');
+  if (idx < 0) return raw;
+  let body = raw.slice(idx + 4);
+  if (/transfer-encoding:\s*chunked/i.test(raw.slice(0, idx))) {
+    // 简易 chunked 解码
+    let out = '';
+    let rest = body;
+    while (rest.length) {
+      const m = /^([0-9a-fA-F]+)\r\n/.exec(rest);
+      if (!m) break;
+      const len = parseInt(m[1], 16);
+      if (!len) break;
+      out += rest.slice(m[0].length, m[0].length + len);
+      rest = rest.slice(m[0].length + len + 2);
+    }
+    return out;
+  }
+  return body;
+}
+
+/**
+ * 通过 HTTP/HTTPS 代理的 CONNECT 隧道获取出口 IP
+ * @returns {Promise<{ip:string, error?:string}>}
+ */
+function egressViaHttpProxy(proxy, opts) {
+  const o = opts || {};
+  const timeout = o.timeout || 12000;
+  const services = o.services || DEFAULT_SERVICES;
+  const deadline = Date.now() + timeout;
+  const auth = proxy.username
+    ? 'Basic ' + Buffer.from(proxy.username + ':' + (proxy.password || '')).toString('base64')
+    : '';
+  let lastError = '';
+
+  const tryOne = (svc) => new Promise((resolve) => {
+    const sock = new net.Socket();
+    const left = Math.max(2500, deadline - Date.now());
+    let settled = false;
+    let absTimer = null;
+    const finish = (v) => {
+      if (settled) return; settled = true;
+      if (absTimer) clearTimeout(absTimer);
+      try { sock.destroy(); } catch (e) {}
+      resolve(v);
+    };
+    // 绝对上限（不可被数据活动重置）：socket 的 idle 超时只要有 1 个字节到达就会重置，
+    // 遇到"细水长流"或先静默后挂起的代理会无限延长 → 必须再压一层绝对计时器
+    absTimer = setTimeout(() => finish({ ip: '', error: '超时' }), left);
+    sock.setTimeout(left, () => { finish({ ip: '', error: '超时' }); });
+    sock.on('error', (e) => finish({ ip: '', error: String(e.code || e.message || e) }));
+    sock.connect(Number(proxy.port), proxy.host, () => {
+      let head = 'CONNECT ' + svc.host + ':443 HTTP/1.1\r\nHost: ' + svc.host + ':443\r\nProxy-Connection: Keep-Alive\r\n';
+      if (auth) head += 'Proxy-Authorization: ' + auth + '\r\n';
+      sock.write(head + '\r\n');
+
+      let raw = Buffer.alloc(0);
+      const onData = (d) => {
+        raw = Buffer.concat([raw, d]);
+        const idx = raw.indexOf('\r\n\r\n');
+        if (idx < 0) {
+          if (raw.length > 8192) { finish({ ip: '', error: 'CONNECT 响应超长' }); }
+          return;
+        }
+        const headText = raw.slice(0, idx).toString('latin1');
+        const status = /^HTTP\/1\.[01]\s+(\d{3})/.exec(headText);
+        const code = status ? parseInt(status[1]) : 0;
+        if (code !== 200) {
+          finish({ ip: '', error: 'CONNECT ' + code + (code === 407 ? '（需要认证）' : '') });
+          return;
+        }
+        sock.removeListener('data', onData);
+        sock.setTimeout(0);
+        // 关键：响应头之后的剩余字节必须推回流，交给 TLS 层
+        const rest = raw.slice(idx + 4);
+        if (rest.length) sock.unshift(rest);
+        httpsGetOverSocket(sock, svc.host, svc.path, Math.max(2500, deadline - Date.now())).then((resp) => {
+          const ip = pickIp(bodyOf(resp));
+          finish(ip ? { ip } : { ip: '', error: '回显无 IP' });
+        });
+      };
+      sock.on('data', onData);
+    });
+  });
+
+  return (async () => {
+    for (const svc of services) {
+      if (Date.now() >= deadline) break;
+      const r = await tryOne(svc);
+      if (r.ip && IPV4_RE.test(r.ip)) return { ip: r.ip, service: svc.host };
+      lastError = r.error || lastError;
+    }
+    return { ip: '', error: lastError || '不可用' };
+  })();
+}
+
+/** SOCKS5 客户端握手（支持用户名密码认证），成功后返回 socket（已 CONNECT 到目标） */
+function socks5Connect(proxy, host, port, timeout) {
+  return new Promise((resolve) => {
+    const sock = new net.Socket();
+    const budget = timeout || 10000;
+    let settled = false;
+    let absTimer = null;
+    const finish = (err) => {
+      if (settled) return; settled = true;
+      if (absTimer) clearTimeout(absTimer);
+      if (err) { try { sock.destroy(); } catch (e) {} resolve({ error: err }); }
+      else resolve({ socket: sock });
+    };
+    // 与 HTTP 隧道同理：idle 超时会被数据活动重置，必须加绝对上限
+    absTimer = setTimeout(() => finish('SOCKS5 超时'), budget);
+    sock.setTimeout(budget, () => finish('SOCKS5 超时'));
+    sock.on('error', (e) => finish(String(e.code || e.message || e)));
+    sock.connect(Number(proxy.port), proxy.host, () => {
+      const needAuth = !!proxy.username;
+      sock.write(Buffer.from(needAuth ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]));
+      let stage = 'methods';
+      let buf = Buffer.alloc(0);
+      const onData = (d) => {
+        buf = Buffer.concat([buf, d]);
+        if (stage === 'methods') {
+          if (buf.length < 2) return;
+          const method = buf[1];
+          buf = buf.slice(2);
+          if (method === 0x00) {
+            stage = 'connect';
+            sendConnect();
+          } else if (method === 0x02 && needAuth) {
+            stage = 'auth';
+            const u = Buffer.from(proxy.username, 'utf8');
+            const p = Buffer.from(proxy.password || '', 'utf8');
+            sock.write(Buffer.concat([Buffer.from([0x01, u.length]), u, Buffer.from([p.length]), p]));
+          } else {
+            finish('SOCKS5 认证方式不支持');
+          }
+          return;
+        }
+        if (stage === 'auth') {
+          if (buf.length < 2) return;
+          const ok = buf[1] === 0x00;
+          buf = buf.slice(2);
+          if (!ok) { finish('SOCKS5 认证失败'); return; }
+          stage = 'connect';
+          sendConnect();
+          return;
+        }
+        if (stage === 'connect') {
+          if (buf.length < 4) return;
+          if (buf[1] !== 0x00) { finish('SOCKS5 CONNECT 失败 code=' + buf[1]); return; }
+          const atyp = buf[3];
+          const need = atyp === 0x01 ? 10 : atyp === 0x03 ? 7 + buf[4] : 22;
+          if (buf.length < need) return;
+          sock.removeListener('data', onData);
+          sock.setTimeout(0);
+          const rest = buf.slice(need);
+          if (rest.length) sock.unshift(rest);
+          finish(null);
+        }
+      };
+      const sendConnect = () => {
+        const hostBuf = Buffer.from(host, 'ascii');
+        sock.write(Buffer.concat([
+          Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]), hostBuf,
+          Buffer.from([(port >> 8) & 0xff, port & 0xff])
+        ]));
+      };
+      sock.on('data', onData);
+    });
+  });
+}
+
+/** 通过 SOCKS5 代理获取出口 IP */
+async function egressViaSocks5(proxy, opts) {
+  const timeout = (opts && opts.timeout) || 12000;
+  const services = (opts && opts.services) || DEFAULT_SERVICES;
+  const deadline = Date.now() + timeout;
+  let lastError = '';
+  for (const svc of services) {
+    if (Date.now() >= deadline) break;
+    const left = Math.max(2500, deadline - Date.now());
+    const r = await socks5Connect(proxy, svc.host, 443, left);
+    if (r.error) { lastError = r.error; continue; }
+    const resp = await httpsGetOverSocket(r.socket, svc.host, svc.path, Math.max(2500, deadline - Date.now()));
+    const ip = pickIp(bodyOf(resp));
+    if (ip && IPV4_RE.test(ip)) return { ip, service: svc.host };
+    lastError = '回显无 IP';
+  }
+  return { ip: '', error: lastError || '不可用' };
+}
+
+/** 本机真实公网 IP（直连，无代理）—— 用于判断"是否泄漏真实 IP" */
+function directEgressIp(opts) {
+  const timeout = (opts && opts.timeout) || 8000;
+  return new Promise((resolve) => {
+    let i = 0;
+    const next = () => {
+      if (i >= IP_SERVICES.length) return resolve('');
+      const svc = IP_SERVICES[i++];
+      const req = https.get({
+        hostname: svc.host, path: svc.path, timeout,
+        headers: { 'User-Agent': 'Mozilla/5.0', 'Connection': 'close' }
+      }, (res) => {
+        let b = '';
+        res.on('data', (c) => b += c);
+        res.on('end', () => {
+          const ip = pickIp(b);
+          if (ip) resolve(ip); else next();
+        });
+      });
+      req.on('timeout', () => { req.destroy(); next(); });
+      req.on('error', () => next());
+    };
+    next();
+  });
+}
+
+/**
+ * 统一出口 IP 查询（按代理协议自动选择实现）
+ * @param {{scheme?:string,host:string,port:number,username?:string,password?:string}} proxy
+ * @returns {Promise<{ip:string, error?:string, service?:string}>}
+ */
+async function egressViaProxy(proxy, opts) {
+  if (!proxy || !proxy.host || !proxy.port) return { ip: '', error: '代理参数缺失' };
+  const scheme = String(proxy.scheme || 'http').toLowerCase();
+  if (scheme === 'socks4') return { ip: '', error: 'SOCKS4 暂不支持出口 IP 取证' };
+
+  const timeout = (opts && opts.timeout) || 12000;
+  const run = (scheme === 'socks5' || scheme === 'socks5h')
+    ? egressViaSocks5(proxy, opts)
+    : egressViaHttpProxy(proxy, opts);
+
+  // 兜底硬上限：内部已按服务逐个计时，但多服务叠加仍可能超出 timeout。
+  // 调用方（chrome:launch / 检测代理 / 批量巡检）await 时必须保证"一定有返回"。
+  let timer = null;
+  const guard = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ip: '', error: '超时（硬上限）', timedOut: true }), timeout + 800);
+  });
+  try {
+    return await Promise.race([run, guard]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+module.exports = {
+  IP_SERVICES,
+  pickIp,
+  bodyOf,
+  httpsGetOverSocket,
+  egressViaHttpProxy,
+  egressViaSocks5,
+  egressViaProxy,
+  directEgressIp,
+  socks5Connect
+};

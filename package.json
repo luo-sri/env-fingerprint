@@ -1,0 +1,93 @@
+{
+  "name": "browser-env-fingerprint-plugin",
+  "productName": "浏览器环境指纹插件",
+  "version": "2.4.5",
+  "description": "给正式版 Chrome 加多身份隔离：一环境 = 独立指纹 + 独立代理出口 IP + 独立 Cookie/扩展",
+  "main": "src/controller/main.js",
+  "license": "MIT",
+  "author": "Browser Env Fingerprint Plugin contributors",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/unit/fp-gen.test.js tests/unit/core.test.js tests/unit/subscription.test.js tests/unit/channels.test.js tests/unit/proxy-channel-state.test.js tests/unit/storage.test.js tests/unit/geo.test.js",
+    "test:relay": "node tests/integration/test-relay.js",
+    "test:egress": "node tests/integration/test-egress.js",
+    "test:sources": "node --test tests/integration/test-sources.js",
+    "test:channel": "node tests/integration/test-channel-e2e.js",
+    "test:chrome": "node tests/integration/test-chrome-channel-e2e.js",
+    "test:integration": "node tests/integration/run.js",
+    "fetch:mihomo": "node scripts/fetch-mihomo.js",
+    "build:win": "electron-builder --win nsis portable",
+    "build:dir": "electron-builder --dir"
+  },
+  "build": {
+    "appId": "com.mirage.browserenv",
+    "productName": "浏览器环境指纹插件",
+    "icon": "app-icon.ico",
+    "copyright": "Copyright © 2026 Browser Env Fingerprint Plugin contributors",
+    "files": [
+      "src/**/*",
+      "package.json",
+      "app-icon.ico",
+      "!**/*.map"
+    ],
+    "win": {
+      "icon": "app-icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "浏览器环境指纹插件-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "浏览器环境指纹插件",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "浏览器环境指纹插件-安装包-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "浏览器环境指纹插件-便携版-${version}.${ext}"
+    },
+    "extraResources": [
+      {
+        "from": "resources/mihomo/mihomo.exe",
+        "to": "mihomo/mihomo.exe"
+      },
+      {
+        "from": "resources/mihomo/GeoSite.dat",
+        "to": "mihomo/GeoSite.dat"
+      },
+      {
+        "from": "resources/mihomo/geoip.metadb",
+        "to": "mihomo/geoip.metadb"
+      }
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "compression": "normal"
+  },
+  "devDependencies": {
+    "electron": "^43.3.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "ws": "^8.21.2"
+  }
+}

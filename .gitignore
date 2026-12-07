@@ -1,0 +1,57 @@
+# 依赖
+node_modules/
+npm-debug.log*
+yarn-error.log*
+
+# 打包产物
+dist/
+build/
+out/
+*.nsis.7z
+*.blockmap
+
+# 运行数据（用户环境配置，绝对不要提交）
+mirage-data/
+chrome-profiles/
+*.log
+logs/
+
+# 内置内核二进制（体积大，走 Release / 脚本下载：npm run fetch:mihomo）
+resources/mihomo/*.exe
+resources/mihomo/*.dat
+resources/mihomo/*.metadb
+resources/mihomo/*.yaml
+
+# 临时与个人文件
+.tmp/
+.temp/
+*.bak
+_archive/
+_backup_*.zip
+
+# 本地快捷脚本（含订阅 Token，绝对不能提交）
+一键配置订阅.js
+一键配置订阅.bat
+启动浏览器.bat
+
+# 开发记忆与本地产出（不对外）
+.workbuddy/
+
+# 测试跑出来的临时数据（含过期代理列表，别提交）
+tests/integration/*.txt
+tests/integration/working-proxies.json
+tests/integration/proxy-samples.json
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 敏感信息
+.env
+.env.*
+*.pem
+*订阅*.txt
+*proxy*.local.json
