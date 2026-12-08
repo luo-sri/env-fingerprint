@@ -314,6 +314,55 @@ async function init() {
     ru:  { tz: 'Europe/Moscow',    lang: 'ru'    }
   };
   // 打开弹窗：重置表单 + 加载可用代理
+  /**
+   * 对候选代理做实时 TCP 探活，把"✓ 42ms / ✗ 超时 · 订阅/免费 · 地区 · ip:port"写回下拉项，
+   * 并按「可达优先 → 延迟升序 → 订阅优先」重排（用户要求：选代理时能直接看出哪个能用、多快、来源）。
+   */
+  async function probeAndRank(items, sel) {
+    if (!sel || !items.length) return;
+    const options = Array.from(sel.querySelectorAll('option'));
+    if (options.length !== items.length) return;
+    const prev = sel.value;
+    const isCoreP = (p) => p.source === 'subscription' && (p.host === '127.0.0.1' || p.host === 'localhost');
+    let results = [];
+    try {
+      const r = await api.invoke('proxypool:probe', items.map(p => ({ host: p.host, port: p.port })));
+      if (!r || !r.ok) return;
+      results = r.results || [];
+    } catch (e) {
+      return;
+    }
+    items.forEach((p, i) => {
+      const res = results[i] || { ok: false, latency: 0 };
+      p._probe = res;
+      const opt = options[i];
+      if (!opt) return;
+      const country = p.region ? (p.region.includes('-') ? p.region.split('-')[1] : p.region) : '';
+      const regionLabel = country ? (country + (p.city ? '-' + p.city : '')) : '未知地区';
+      const srcLabel = isCoreP(p) ? '订阅' : '免费';
+      opt.textContent = (res.ok ? '✓ ' + res.latency + 'ms' : '✗ 超时') +
+        ' · ' + srcLabel + ' · ' + (p.name || ('代理-' + (i + 1))) + ' · ' + p.host + ':' + p.port +
+        ' [' + regionLabel + ']';
+    });
+    const order = items.map((p, i) => ({
+      i,
+      bad: p._probe.ok ? 0 : 1,
+      lat: p._probe.latency || 9999,
+      core: isCoreP(p) ? 0 : 1
+    })).sort((a, b) => (a.bad - b.bad) || (a.lat - b.lat) || (a.core - b.core));
+    sel.innerHTML = '';
+    order.forEach(o => sel.appendChild(options[o.i]));
+    try { sel.value = prev; } catch (e) {}
+    const alive = items.filter(p => p._probe.ok).length;
+    const hint = $('#new-profile-pick-hint');
+    if (hint) {
+      hint.textContent = '共 ' + items.length + ' 个候选，可达 ' + alive + ' 个（按可达性与延迟排序）' +
+        (items.every(p => !isCoreP(p))
+          ? '。⚠ 当前全是免费代理：可以多开国内 IP，但访问不了 Google/YouTube/ChatGPT。要翻墙请先在「IP 代理池 → 导入订阅」导入机场订阅。'
+          : '');
+    }
+  }
+
   async function openNewProfileModal() {
     $('#new-profile-name').value = '\u73af\u5883 ' + (profileList.length + 1);
     $('#new-profile-group').value = '';
@@ -333,7 +382,10 @@ async function init() {
     try {
       const poolData = await api.invoke('proxypool:get');
       const proxies = (poolData && poolData.proxies) || [];
-      const usable = proxies.filter(p => p.host && (p._testResult === 'ok' || p._testResult === 'unknown'));
+      // v2.4.6：旧条件只保留 ok/unknown，而内置默认代理根本没有 _testResult 字段
+      // → 列表直接显示"暂无可用代理"（用户反馈"选代理时看不到 IP 列表"的主因之一）。
+      // 现在只排除明确失败的条目，是否可用交给下面的实时测速判断。
+      const usable = proxies.filter(p => p.host && p.port && p._testResult !== 'fail');
       // 订阅代理（内置内核中转，付费稳定）排最前；其余按地区分组排序，便于按地区识别
       const isCoreP = (p) => p.source === 'subscription' && (p.host === '127.0.0.1' || p.host === 'localhost');
       usable.sort((a, b) => {
@@ -366,9 +418,8 @@ async function init() {
             + ' [' + regionLabel + ']' + (p.latency ? ' ' + p.latency + 'ms' : '');
           sel.appendChild(opt);
         });
-        const freeCount = usable.filter(p => !isCoreP(p)).length;
-        $('#new-profile-pick-hint').textContent = '已加载 ' + usable.length + ' 个可用代理（按地区排序），创建后该环境固定使用所选代理'
-          + (freeCount === usable.length ? '。⚠ 当前全是免费代理：可以多开国内 IP，但访问不了 Google/YouTube/ChatGPT。要翻墙请先在「IP 代理池 → 导入订阅」导入机场订阅。' : '');
+        $('#new-profile-pick-hint').textContent = '已加载 ' + usable.length + ' 个候选，正在测速…';
+        probeAndRank(usable, sel);
       }
     } catch (e) {
       $('#new-profile-pick-proxy').innerHTML = '<option value="">代理池加载失败</option>';
@@ -1204,12 +1255,12 @@ async function openNodeModal(id) {
   const listEl = $('#node-list');
   const curEl = $('#node-current');
   if (!modal) return;
-  curEl.textContent = '加载节点列表…';
-  listEl.innerHTML = '';
+  curEl.textContent = '加载节点并测速中…（约 2 秒）';
+  listEl.innerHTML = '<div style="padding:16px; font-size:12px; color:var(--text-dim);">正在探测每个节点的连通性与延迟…</div>';
   $('#node-result').innerHTML = '';
   modal.classList.remove('hidden');
   try {
-    const r = await api.invoke('profiles:proxyNodes', id);
+    const r = await api.invoke('profiles:proxyNodes', id, { probe: true });
     if (!r.ok) {
       curEl.innerHTML = '';
       listEl.innerHTML = '<div style="padding:16px; font-size:12px; color:var(--text-dim); line-height:1.8;">' +
@@ -1218,18 +1269,30 @@ async function openNodeModal(id) {
         '</div>';
       return;
     }
-    curEl.innerHTML = '当前节点：<b>' + esc(r.current || '（未指定，系统自动分配）') + '</b>　共 ' + r.nodes.length + ' 个节点';
+    const alive = r.nodes.filter(n => n.latency !== -1).length;
+    curEl.innerHTML = '当前节点：<b>' + esc(r.current || '（未指定，系统自动分配）') + '</b>　共 ' +
+      r.nodes.length + ' 个节点，本次测速可达 <b>' + alive + '</b> 个';
+    // 排序：当前节点置顶 → 可达优先 → 延迟升序（不可达排最后）
+    const sorted = r.nodes.slice().sort((a, b) => {
+      if (a.current !== b.current) return a.current ? -1 : 1;
+      const au = a.latency === -1 ? 1 : 0, bu = b.latency === -1 ? 1 : 0;
+      if (au !== bu) return au - bu;
+      return (a.latency || 9999) - (b.latency || 9999);
+    });
     const render = (kw) => {
       const kwLow = (kw || '').toLowerCase();
-      const list = r.nodes.filter(n => !kwLow || n.name.toLowerCase().includes(kwLow) || (n.region || '').toLowerCase().includes(kwLow));
-      listEl.innerHTML = list.length ? list.map(n =>
-        '<div class="node-item' + (n.current ? ' current' : '') + '" data-node="' + esc(n.name) + '">' +
+      const list = sorted.filter(n => !kwLow || n.name.toLowerCase().includes(kwLow) || (n.region || '').toLowerCase().includes(kwLow));
+      listEl.innerHTML = list.length ? list.map(n => {
+        const bad = n.latency === -1;
+        return '<div class="node-item' + (n.current ? ' current' : '') + '" data-node="' + esc(n.name) + '">' +
+          '<span class="ni-status" style="color:' + (bad ? 'var(--fail,#f66)' : 'var(--ok,#3c6)') + ';font-weight:600;margin-right:6px;">' + (bad ? '✗' : '✓') + '</span>' +
           '<span class="ni-name">' + esc(n.name) + '</span>' +
+          '<span class="ni-tag" style="font-variant-numeric:tabular-nums;">' + (bad ? '超时' : n.latency + 'ms') + '</span>' +
           (n.region ? '<span class="ni-tag">' + esc(n.region) + '</span>' : '') +
           (n.usedByOthers > 0 ? '<span class="ni-tag">其他 ' + n.usedByOthers + ' 个环境在用</span>' : '') +
           (n.current ? '<span class="ni-tag cur">当前</span>' : '') +
-        '</div>'
-      ).join('') : '<div style="padding:12px; font-size:12px; color:var(--text-dim);">没有匹配的节点</div>';
+        '</div>';
+      }).join('') : '<div style="padding:12px; font-size:12px; color:var(--text-dim);">没有匹配的节点</div>';
       listEl.querySelectorAll('.node-item').forEach(item => {
         item.addEventListener('click', () => doSetNode(id, item.dataset.node));
       });

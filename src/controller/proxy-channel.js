@@ -18,6 +18,7 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const { CHANNEL_PORT_MIN, CHANNEL_PORT_MAX } = require('./proxy-core');
+const { directEgressIp } = require('./egress');
 
 // 订阅里常见的"伪节点"（流量提示、到期提示、官网地址），不能用于代理
 const PSEUDO_NODE_RE = /剩余流量|距离下次|套餐到期|到期时间|重置|官网|订阅|流量|过期|expire|traffic/i;
@@ -129,8 +130,22 @@ class ProxyChannelManager {
     return pool[0] || '';
   }
 
-  /** 分配一个专属端口（同环境复用，其他环境不重复） */
-  async allocatePort(profile, preferred) {
+  /**
+   * 本机真实出口 IP（10 分钟内缓存，失败重试一次）。
+   * 用途：识别"节点出口 == 本机 IP"的直连型节点——这类节点看起来连通、实际等于没走代理，
+   *      是用户反馈"选了代理但出口还是真实 IP"的根因之一。
+   */
+  async localEgressIp() {
+    const now = Date.now();
+    if (this._localIpAt && now - this._localIpAt < 10 * 60 * 1000) return this._localIp || '';
+    let ip = '';
+    try { ip = await directEgressIp({ timeout: 5000 }); } catch (e) { ip = ''; }
+    if (!ip) { try { ip = await directEgressIp({ timeout: 5000 }); } catch (e) {} }
+    if (ip) { this._localIp = ip; this._localIpAt = now; }
+    return ip || '';
+  }
+
+  /** 分配一个专属端口（同环境复用，其他环境不重复） */  async allocatePort(profile, preferred) {
     const usedByOthers = new Set();
     for (const p of this.profiles.data.profiles) {
       if (p.id === profile.id) continue;
@@ -233,10 +248,22 @@ class ProxyChannelManager {
     }
 
     // 5) 出口 IP 取证（关键：这是"代理是否生效"的唯一证据）
+    //    v2.4.6 增加一层判定：节点出口 == 本机真实 IP 时，说明该节点其实是直连/回国中转，
+    //    用它等于把真实 IP 暴露出去（用户反馈"选了代理，IP 网站仍显示真实 IP"的根因之一）。
     const originalNode = ch.node;
     let switchedFrom = '';
+    let directHit = false;
+    const localIp = await this.localEgressIp();
+    const isDirectNode = (ip) => !!(ip && localIp && ip === localIp);
     // 正常节点 1~2s 就能返回，给 6s 足够；旧值 12s × 3 次串行是启动慢的主因
     let egressIp = await this.proxyCore.egressIpViaPort(ch.port, 6000);
+    if (isDirectNode(egressIp)) {
+      directHit = true;
+      this.logger.warn('节点出口等于本机真实 IP，判定为直连型节点并拒绝使用', {
+        profileId: profile.id, node, egressIp, localIp
+      });
+      egressIp = '';
+    }
     if (!egressIp && allNodes.length > 1) {
       // v2.4.4 提速：先用内核 delay 接口**并行**探活（每个 2s，8 并发），
       // 立刻知道哪些节点是活的，再切过去做一次真实取证。
@@ -260,7 +287,9 @@ class ProxyChannelManager {
         ch.node = next;
         ch.region = this.nodeRegion(next);
         this.profiles._save();
-        egressIp = await this.proxyCore.egressIpViaPort(ch.port, 6000);
+        const ip = await this.proxyCore.egressIpViaPort(ch.port, 6000);
+        if (isDirectNode(ip)) { directHit = true; continue; }  // 换到的还是直连型，继续换
+        egressIp = ip;
         if (egressIp) { switchedFrom = originalNode; break; }
       }
     }
@@ -278,7 +307,10 @@ class ProxyChannelManager {
         port: ch.port,
         node: ch.node,
         region: ch.region,
-        error: '订阅节点「' + ch.node + '」无法连通（出口 IP 查询失败）。请在环境里点「换 IP」切换其他节点，或重新导入订阅。'
+        directRejected: directHit,
+        error: directHit
+          ? '节点「' + ch.node + '」的出口 IP 与你本机真实 IP 相同（' + (localIp || '已识别') + '），说明它其实是直连或回国中转节点，已拒绝使用以避免真实 IP 泄漏。请换一个真正出海的节点。'
+          : '订阅节点「' + ch.node + '」无法连通（出口 IP 查询失败）。请在环境里点「换 IP」切换其他节点，或重新导入订阅。'
       };
     }
     this.logger.info('环境通道就绪', { profileId: profile.id, port: ch.port, node: ch.node, region: ch.region, egressIp, switchedFrom });

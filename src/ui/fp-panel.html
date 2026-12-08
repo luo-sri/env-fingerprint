@@ -44,9 +44,9 @@ canvas { display: none; }
 .verdict.fail { background: rgba(220,38,38,.12); color: var(--fail); }
 .verdict.pending { background: rgba(107,114,128,.12); color: var(--dim); }
 .sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
-.site { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; font-size: 13px; background: color-mix(in srgb, var(--card) 88%, var(--bg)); }
+.site { display: flex; align-items: center; gap: 8px; padding: 9px 11px; min-height: 38px; border: 1px solid var(--border); border-radius: 9px; font-size: 13px; background: color-mix(in srgb, var(--card) 88%, var(--bg)); }
 .site-name { flex: 1; font-weight: 600; }
-.site-ms { font-family: var(--mono); font-size: 11px; color: var(--dim); }
+.site-ms { font-family: var(--mono); font-size: 11px; color: var(--dim); min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
 .site-open { font-size: 11px; color: var(--accent); text-decoration: none; border: 1px solid var(--accent); border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
 .site-open:hover { background: var(--accent); color: #fff; }
 .site.down { opacity: .55; }
@@ -272,6 +272,8 @@ canvas { display: none; }
     } else if (!P.node) {
       html += row('代理状态', '<span style="color:var(--fail);font-weight:600">✗ 未配置代理（当前是本机真实 IP）</span>');
     }
+    // 归属地：先占位、查完只更新这一格（旧实现用 innerHTML += 追加，整卡高度会跳一下）
+    html += '<div class="row"><span class="k">归属地</span><span class="v" id="ip-geo-val">查询中…</span></div>';
     el('ip-card').innerHTML = html;
     // 更新代理链路卡
     linkInfo(ip);
@@ -279,10 +281,16 @@ canvas { display: none; }
     fetch('https://ipapi.co/' + ip + '/json/', { cache: 'no-store' })
       .then(r => r.json())
       .then(d => {
-        if (d && d.country_name) {
-          el('ip-card').innerHTML += row('归属地', esc(d.country_name + (d.region ? ' ' + d.region : '') + (d.city ? ' ' + d.city : '')));
-        }
-      }).catch(() => {});
+        var v = el('ip-geo-val');
+        if (!v) return;
+        v.textContent = (d && d.country_name)
+          ? (d.country_name + (d.region ? ' ' + d.region : '') + (d.city ? ' ' + d.city : ''))
+          : '未知';
+      })
+      .catch(() => {
+        var v = el('ip-geo-val');
+        if (v) v.textContent = '未知';
+      });
   }
 
   /* ---- 海外站点连通性（实时测速 + 快捷访问） ---- */
@@ -293,6 +301,8 @@ canvas { display: none; }
     { key: 'google', name: 'Google', url: 'https://www.google.com' },
     { key: 'youtube', name: 'YouTube', url: 'https://www.youtube.com' },
     { key: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com' },
+    // 国内可直连的 AI 站：只用于"快捷访问 + 可用性参考"，不计入"海外站点全通"判定
+    { key: 'deepseek', name: 'DeepSeek', url: 'https://chat.deepseek.com', domestic: true },
     { key: 'x', name: 'X (Twitter)', url: 'https://x.com' },
     { key: 'facebook', name: 'Facebook', url: 'https://www.facebook.com' },
     { key: 'instagram', name: 'Instagram', url: 'https://www.instagram.com' },
@@ -301,6 +311,8 @@ canvas { display: none; }
     { key: 'netflix', name: 'Netflix', url: 'https://www.netflix.com' }
   ];
   var siteState = {};
+
+  var siteListRendered = false;
 
   function renderSiteList() {
     el('sites').innerHTML = SITES.map(function (s) {
@@ -311,6 +323,21 @@ canvas { display: none; }
         '<a class="site-open" href="' + s.url + '" target="_blank" rel="noopener">打开 ↗</a>' +
         '</div>';
     }).join('');
+    siteListRendered = true;
+  }
+
+  /** 只重置状态文本，不重建 DOM（重建会让整屏闪一下） */
+  function resetSiteStates() {
+    if (!siteListRendered) return;
+    SITES.forEach(function (s) {
+      var box = el('site-' + s.key);
+      if (box) box.classList.remove('down');
+      var dot = el('dot-' + s.key);
+      if (dot) dot.className = 'dot pending';
+      var ms = el('ms-' + s.key);
+      if (ms) ms.textContent = '待测';
+    });
+    siteState = {};
   }
 
   function probeSite(s) {
@@ -340,7 +367,7 @@ canvas { display: none; }
   }
 
   function verdict() {
-    var overseas = SITES.filter(function (s) { return !s.ref; });
+    var overseas = SITES.filter(function (s) { return !s.ref && !s.domestic; });
     var okOverseas = overseas.filter(function (s) { return siteState[s.key] && siteState[s.key].ok; }).length;
     var refOk = siteState.example && siteState.example.ok;
     var box = el('net-verdict');
@@ -366,7 +393,8 @@ canvas { display: none; }
   }
 
   function runSiteTest() {
-    renderSiteList();
+    if (!siteListRendered) renderSiteList();
+    else resetSiteStates();
     el('net-verdict').className = 'verdict pending';
     el('net-verdict').textContent = '正在检测这 ' + SITES.length + ' 个站点…';
     var done = 0;
@@ -378,44 +406,34 @@ canvas { display: none; }
     });
   }
 
-  /* ---- 网络可用性（保留原来的三项简洁视图） ---- */
+  /* ---- 网络可用性（固定 3 行，只更新文本，避免行数变化导致跳动） ---- */
   function netCheck() {
     var targets = [
-      { host: 'example.com', label: '通用网站' },
-      { host: 'www.google.com', label: 'Google' },
-      { host: 'www.youtube.com', label: 'YouTube' }
+      { host: 'example.com', label: '通用网站', key: 'net-example' },
+      { host: 'www.google.com', label: 'Google', key: 'net-google' },
+      { host: 'www.youtube.com', label: 'YouTube', key: 'net-youtube' }
     ];
-    var ok = 0, fail = 0;
-    var pending = targets.length;
+    var card = el('net-card');
+    card.innerHTML = targets.map(function (t) {
+      return '<div class="row"><span class="k">' + t.label + '</span>' +
+        '<span class="v" id="' + t.key + '"><span class="dot pending"></span>检测中…</span></div>';
+    }).join('');
     targets.forEach(function (t) {
       var t0 = Date.now();
-      var rowEl = document.createElement('div');
-      rowEl.className = 'row';
-      rowEl.innerHTML = '<span class="k">' + t.label + '</span><span class="v"><span class="dot pending"></span>检测中…</span>';
-      el('net-card').appendChild(rowEl);
-      // 加超时，避免被墙网站连接挂起导致一直"检测中"
       var ctrl = new AbortController();
       var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 6000);
       fetch('https://' + t.host + '/', { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal })
         .then(function () {
           var ms = Date.now() - t0;
-          rowEl.innerHTML = '<span class="k">' + t.label + '</span><span class="v"><span class="dot ok"></span>可达 ' + ms + 'ms</span>';
-          ok++;
+          var v = el(t.key);
+          if (v) v.innerHTML = '<span class="dot ok"></span>可达 ' + ms + 'ms';
         })
         .catch(function () {
-          rowEl.innerHTML = '<span class="k">' + t.label + '</span><span class="v"><span class="dot fail"></span>不可达</span>';
-          fail++;
+          var v = el(t.key);
+          if (v) v.innerHTML = '<span class="dot fail"></span>不可达';
         })
-        .finally(function () {
-          clearTimeout(timer);
-          pending--;
-        });
+        .finally(function () { clearTimeout(timer); });
     });
-    // 移除初始的"检测中"占位
-    setTimeout(function () {
-      var first = el('net-card').querySelector('.row');
-      if (first && first.textContent.indexOf('检测中') >= 0 && el('net-card').children.length > 3) first.remove();
-    }, 100);
   }
 
   sysInfo();

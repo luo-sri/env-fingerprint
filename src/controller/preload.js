@@ -14,7 +14,7 @@ const channels = [
   'window:minimize', 'window:close', 'window:maximize',
   'settings:get', 'settings:set',
   'util:readClipboard',
-  'proxypool:get', 'proxypool:set', 'proxypool:test', 'proxypool:testAll', 'proxypool:reset', 'proxypool:sync',
+  'proxypool:get', 'proxypool:set', 'proxypool:test', 'proxypool:testAll', 'proxypool:probe', 'proxypool:reset', 'proxypool:sync',
   'proxypool:parseSubscription', 'proxypool:importSubscription', 'proxypool:importContent',
   'proxypool:coreStatus', 'proxypool:coreDownload', 'proxypool:coreGroups', 'proxypool:coreSwitchNode', 'proxypool:coreStop',
   'proxypool:globalProxyStatus', 'proxypool:globalProxyEnable', 'proxypool:globalProxyDisable',

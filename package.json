@@ -1,7 +1,7 @@
 {
   "name": "browser-env-fingerprint-plugin",
   "productName": "浏览器环境指纹插件",
-  "version": "2.4.5",
+  "version": "2.4.6",
   "description": "给正式版 Chrome 加多身份隔离：一环境 = 独立指纹 + 独立代理出口 IP + 独立 Cookie/扩展",
   "main": "src/controller/main.js",
   "license": "MIT",

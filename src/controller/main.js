@@ -203,6 +203,16 @@ async function prepareProxy(profile) {
       profiles._save();
       return { ok: true, kind: 'core', localPort: r.port, port: r.port, egressIp: r.egressIp, region: r.region, node: r.node, expectProxy: true };
     }
+    // v2.4.6：节点"出口等于本机真实 IP"时，是被安全策略主动拒绝的，
+    // 绝不能回退到免费代理池（那属于静默降级：用户以为在用订阅节点，实际换成了别的出口）。
+    if (r.directRejected) {
+      return {
+        ok: false,
+        error: r.error,
+        hint: '这个节点的出口与你的真实 IP 相同（机场里常见的"直连/回国"节点）。用它等于没走代理。请点「换 IP」换一个真正出海的节点。',
+        needSubscription: false
+      };
+    }
     // 交付原则：用户选的是订阅节点时，**绝不允许偷偷换成免费明文代理**。
     // 旧实现 canFallback 在 ai 模式下恒为真 → 节点一挂就静默降级到免费代理池，
     // 用户看到的出口 IP 变成某个免费代理（如 147.161.247.10）、地区消失、翻不了墙，
@@ -1415,7 +1425,7 @@ function setupIpc() {
   }
 
   // ---- 订阅节点清单（供环境单独选节点）----
-  ipcMain.handle('profiles:proxyNodes', async (e, profileId) => {
+  ipcMain.handle('profiles:proxyNodes', async (e, profileId, opts) => {
     try {
       const profile = profiles.get(profileId);
       if (!profile) return { ok: false, error: '身份不存在' };
@@ -1426,13 +1436,27 @@ function setupIpc() {
       if (!coreRes.ok) return { ok: false, nodes: [], error: coreRes.error };
       const usage = channels.nodeUsage();
       const current = (profile.proxy && profile.proxy.channel && profile.proxy.channel.node) || '';
-      const nodes = channels.nodes().map(n => ({
+      const names = channels.nodes();
+
+      // 可选实时探活：让"选择节点/换 IP"列表能显示连通性与延迟（内核 delay 接口，2s/个、8 并发）
+      const wantProbe = !!(opts && opts.probe);
+      const delayMap = new Map();
+      if (wantProbe && names.length) {
+        try {
+          const probed = await proxyCore.probeNodes(names, 2000, 8);
+          probed.forEach(x => delayMap.set(x.name, x.delay));
+        } catch (err) { /* 探活失败不影响列表展示 */ }
+      }
+
+      const nodes = names.map(n => ({
         name: n,
         region: channels.nodeRegion(n),
         usedByOthers: Math.max(0, (usage[n] || 0) - (n === current ? 1 : 0)),
-        current: n === current
+        current: n === current,
+        // wantProbe 时：-1 表示本次探测不通；null 表示未探测
+        latency: wantProbe ? (delayMap.has(n) ? delayMap.get(n) : -1) : null
       }));
-      return { ok: true, nodes, current, coreRunning: proxyCore.running, mixedPort: proxyCore.mixedPort };
+      return { ok: true, nodes, current, probed: wantProbe, coreRunning: proxyCore.running, mixedPort: proxyCore.mixedPort };
     } catch (err) {
       return { ok: false, error: String(err) };
     }
@@ -1708,8 +1732,21 @@ function setupIpc() {
               '请检查代理是否失效/是否透明代理，或改用订阅节点。'
           };
         }
+        // v2.4.6：期望出口 IP 兜底校验。
+        // 旧实现"不一致"只记 warning，而本机 IP 常常取不到（国外 IP 服务在受限网络里全失败）
+        // → 两道校验同时失效 → 用户看到"启动成功"但检测页是真实 IP。这里补上强提示。
         if (prepared.egressIp && browserIp !== prepared.egressIp) {
-          proxyWarning = '出口 IP 与校验值不一致（校验 ' + prepared.egressIp + '，实际 ' + browserIp + '），节点可能切换过';
+          const again = await cdp.getEgressIp(result.port, 10000).catch(() => '');
+          if (!again || again !== prepared.egressIp) {
+            const nodeName = (profile.proxy && profile.proxy.channel && profile.proxy.channel.node) || prepared.node || '';
+            proxyWarning = (proxyWarning ? proxyWarning + '；' : '') +
+              '出口 IP（' + browserIp + '）与节点「' + nodeName + '」记录的出口（' + prepared.egressIp + '）不一致，' +
+              (localIp ? '节点可能刚被切换过，建议重新启动该环境确认。' : '且未取到本机真实 IP 无法做二次比对，请打开检测页核对出口 IP。');
+          }
+        }
+        if (!localIp) {
+          proxyWarning = (proxyWarning ? proxyWarning + '；' : '') +
+            '本次未能获取本机真实 IP，无法自动判断"出口是否等于本机"，请以检测页显示的出口 IP 为准。';
         }
       } else if (!browserIp) {
         proxyWarning = '当前为直连模式，无法访问外网或被网络限制（' + (netCheck.detail || '') + '）';
@@ -1997,6 +2034,45 @@ function setupIpc() {
   });
   // 代理池测试 — 协议感知验证（HTTP: CONNECT 隧道 / SOCKS5/SOCKS4: 握手），支持一次自动重试
   ipcMain.handle('proxypool:test', async (e, proxy) => testSingleProxy(proxy));
+
+  /**
+   * 批量 TCP 探活（供"选择代理"列表实时显示连通性 + 延迟）
+   * 只做 TCP 握手，不取证——目的是让用户在几秒内看到"哪些能用、多快"，
+   * 点击选定后再由 testSingleProxy / 启动流程做出出口 IP 级的严格判定。
+   */
+  ipcMain.handle('proxypool:probe', async (e, list) => {
+    const items = Array.isArray(list) ? list.slice(0, 300) : [];
+    const net = require('net');
+    const TIMEOUT = 3000;
+    const probeOne = (it) => new Promise((resolve) => {
+      const t0 = Date.now();
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        try { sock.destroy(); } catch (e2) {}
+        resolve({ ok, latency: ok ? (Date.now() - t0) : 0 });
+      };
+      let sock;
+      try {
+        sock = net.connect({ host: it.host, port: Number(it.port) });
+      } catch (e2) { return resolve({ ok: false, latency: 0 }); }
+      const hard = setTimeout(() => finish(false), TIMEOUT);
+      sock.setTimeout(TIMEOUT, () => finish(false));
+      sock.on('connect', () => { clearTimeout(hard); finish(true); });
+      sock.on('error', () => { clearTimeout(hard); finish(false); });
+    });
+    const out = new Array(items.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(10, items.length) }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        out[idx] = await probeOne(items[idx]);
+      }
+    });
+    await Promise.all(workers);
+    return { ok: true, results: out };
+  });
 
   // 批量测试（v2.4.5）：主进程并发 + 进度推送 + 一次写盘，避免 UI 串行写盘/重渲染卡死
   ipcMain.handle('proxypool:testAll', async (e, opts) => {

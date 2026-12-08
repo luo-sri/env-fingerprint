@@ -27,9 +27,13 @@ const IPV4_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 // 默认只用前 2 个：多个服务 fallback 会成倍拉长"代理不可用"时的判定时间
 // （每个不可用代理最多 2 × 6s，避免 5 个服务 × 8s = 40s 的卡顿）
 const IP_SERVICES = [
+  // 国内可达优先：判断"本机真实出口 IP"这一步不能依赖被墙的服务，
+  // 否则 localIp 恒为空 → 启动时的"出口是否等于本机"校验直接失效（真实 IP 泄漏无法被发现）
+  { host: 'myip.ipip.net', path: '/' },
   { host: 'v4.ident.me', path: '/' },
   { host: 'api.ip.sb', path: '/ip' },
-  { host: 'icanhazip.com', path: '/' }
+  { host: 'icanhazip.com', path: '/' },
+  { host: 'ipv4.icanhazip.com', path: '/' }
 ];
 const DEFAULT_SERVICES = IP_SERVICES.slice(0, 2);
 
@@ -258,27 +262,41 @@ async function egressViaSocks5(proxy, opts) {
 
 /** 本机真实公网 IP（直连，无代理）—— 用于判断"是否泄漏真实 IP" */
 function directEgressIp(opts) {
-  const timeout = (opts && opts.timeout) || 8000;
+  const timeout = (opts && opts.timeout) || 5000;
+  // 并行查（原实现串行 3 个源、每个 8s，最坏 24s 且国内常全失败）：
+  // 任一源返回即结束，总上限 = timeout + 600ms 硬顶。
   return new Promise((resolve) => {
-    let i = 0;
-    const next = () => {
-      if (i >= IP_SERVICES.length) return resolve('');
-      const svc = IP_SERVICES[i++];
-      const req = https.get({
-        hostname: svc.host, path: svc.path, timeout,
-        headers: { 'User-Agent': 'Mozilla/5.0', 'Connection': 'close' }
-      }, (res) => {
-        let b = '';
-        res.on('data', (c) => b += c);
-        res.on('end', () => {
-          const ip = pickIp(b);
-          if (ip) resolve(ip); else next();
-        });
-      });
-      req.on('timeout', () => { req.destroy(); next(); });
-      req.on('error', () => next());
+    let settled = false;
+    let pending = IP_SERVICES.length;
+    const finish = (ip) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hard);
+      resolve(ip || '');
     };
-    next();
+    const hard = setTimeout(() => finish(''), timeout + 600);
+    IP_SERVICES.forEach((svc) => {
+      let called = false;
+      const done = (ip) => {
+        if (called) return;
+        called = true;
+        pending--;
+        if (ip) finish(ip);
+        else if (pending === 0) finish('');
+      };
+      try {
+        const req = https.get({
+          hostname: svc.host, path: svc.path, timeout,
+          headers: { 'User-Agent': 'Mozilla/5.0', 'Connection': 'close' }
+        }, (res) => {
+          let b = '';
+          res.on('data', (c) => b += c);
+          res.on('end', () => done(pickIp(b)));
+        });
+        req.on('timeout', () => { req.destroy(); done(''); });
+        req.on('error', () => done(''));
+      } catch (e) { done(''); }
+    });
   });
 }
 

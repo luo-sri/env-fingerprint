@@ -1,5 +1,64 @@
 # PROJECT_CHANGELOG — 变更日志
 
+## v2.4.6（2026-12-08 用户反馈四项修复：出口 IP 泄漏 / 代理列表可观测性 / DeepSeek 入口 / 检测页稳定）
+
+### 一、选了代理，出口 IP 仍是真实 IP（隐私级）
+
+**排查（先验证假设再动手）**：先用 mihomo 做了 3 个决定性用例，确认「listener.proxy 与 rules 谁优先」——
+`listener→DIRECT 组 + rules=[MATCH,REJECT]` 仍能正常请求，`listener→REJECT 组` 被拒 →
+**listener 优先于 rules**，因此"订阅自带 rules 绕过节点"的假设被推翻，转而查通道取证与启动校验。
+
+定位到两个真实缺陷：
+
+| 缺陷 | 说明 |
+|---|---|
+| A（核心） | `ensureChannel` 的出口取证只判"能不能取到 IP"，**不判"IP 是否等于本机真实 IP"**。机场常见的"直连/回国中转"节点出口 = 本机 IP → 取证被判成功 → 浏览器走该节点 → 检测页就是真实 IP；且 `browserIp === prepared.egressIp` 让启动校验也通过 |
+| B | 启动时"出口是否等于本机"的校验依赖 `getLocalPublicIp()`，而它**串行**请求 3 个国外 IP 服务（8s/个，国内常全失败）→ `localIp` 恒为空 → `if (localIp && …)` 整段跳过，泄漏无法拦截 |
+
+**修复**：
+- `directEgressIp` 改为 **5 源并行**（新增 `myip.ipip.net` 等国内可达源），实测 705ms 出结果（旧实现最坏 24s 且常为 0）
+- `ensureChannel` 取证后比对本机 IP：**出口 = 本机 IP 的节点判定为"直连型"，换下一个**；全部如此则报错并返回 `directRejected`
+- `prepareProxy` 收到 `directRejected` 时**禁止回退免费代理**（否则真实原因会被"尝试了 N 个代理"的错误盖掉，属于静默降级）
+- `chrome:launch` 增加期望 IP 兜底提示；`localIp` 取不到时明确告知"无法自动比对，请以检测页为准"
+
+**验证**：用本地 SOCKS5 伪装成"出口=本机 IP"的订阅节点 → **1.44 秒内拒绝并报出本机 IP**（旧逻辑会放行，或 21s 后回退到免费代理）。
+
+### 二、代理列表看不到连通性 / 速度 / 来源
+
+| 根因 | 修复 |
+|---|---|
+| 新建向导只保留 `_testResult` 为 ok/unknown 的条目，而**内置默认代理根本没有这个字段** → 列表直接显示"暂无可用代理" | 改为只排除明确 `fail` 的条目，可用性交给实时测速判断 |
+| 列表项只有名称/地区，`latency` 字段大多为空且从不实测 | 新增 IPC `proxypool:probe`（10 并发 TCP 探活，3s 超时）；新建向导打开时实时测速并重排 |
+
+- 新建向导显示：`✓ 26ms · 免费 · 代理-1 · 115.239.234.43:7302 [中国]`，按"可达优先 → 延迟升序 → 订阅优先"排序
+- 节点选择弹窗（换 IP / 选节点）改为 `profiles:proxyNodes(probe:true)`，显示 `✓/✗ + 延迟 + 地区 + 占用环境数`，当前节点置顶
+
+**验证**：隔离实例 36 个候选 → 可达 12 个，首项 `✓ 26ms`，顺序正确。
+
+### 三、检测页缺少 DeepSeek 快捷入口
+
+新增 `https://chat.deepseek.com`；标记 `domestic`，**不计入"海外站点全通"判定**（否则国内可达的站点会在被墙时拉高结论，误导用户）。
+
+**验证**：站点数 11、含 DeepSeek、海外统计仍为 9。
+
+### 四、检测页不停变化 / 刷新
+
+| 根因 | 修复 |
+|---|---|
+| `runSiteTest` 每次都 `renderSiteList()` 重建整表 → 10 行同时闪 | 列表只渲染一次，之后只重置/更新状态文本 |
+| `showIp` 用 `innerHTML +=` 追加归属地 → 整卡高度跳变 | 归属地先占位，查询完只更新这一格 |
+| `netCheck` 先 append 再 `setTimeout` 删除占位 → 行数变化 | 固定 3 行，只更新值 |
+| 站点行宽度随延迟数字变化 | 行固定 `min-height`，延迟列 `min-width: 58px` + `tabular-nums` |
+
+**验证**：间隔 3 秒连截 3 帧，MD5 **完全一致**；无残留"待测"/"检测中"。
+
+### 交付
+- 新增 IPC：`proxypool:probe`（已同步 preload 白名单，`channels.test.js` 通过）
+- 修改：`src/controller/egress.js`、`proxy-channel.js`、`main.js`、`preload.js`、`src/ui/index.js`、`src/ui/fp-panel.html`
+- 测试：`npm test` **51/51**；问题一 端到端 PASS；UI 两项 PASS
+
+---
+
 ## v2.4.5（2026-12-07 稳定性加固：地区标注多源降级 / 凭据加密 / 写盘自愈 / 批量测试并发 / 代理池分页）
 
 ### 背景

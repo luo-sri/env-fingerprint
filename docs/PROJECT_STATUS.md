@@ -1,6 +1,6 @@
 # 项目状态总表（交接用单一事实来源）
 
-> 版本：**v2.4.5**　最后更新：2026-12-07
+> 版本：**v2.4.6**　最后更新：2026-12-08
 > 用途：任何人（或另一个 AI）接手本项目，只看这一份就能知道 **做了什么 / 做到什么程度 / 卡在哪 / 怎么回事**。
 > 配套文档：`docs/ARCHITECTURE.md`（架构）、`docs/USER_GUIDE.md`（使用）、`docs/DEVELOPMENT.md`（二次开发）、`docs/MAINTENANCE.md`（维护排障）、`docs/PROJECT_PROGRESS_LOG.md`（逐次变更明细）。
 
