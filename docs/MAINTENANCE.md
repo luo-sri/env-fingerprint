@@ -187,7 +187,7 @@ dist/*.exe.blockmap        安装包的块哈希索引，只给 electron-updater
 
 **清理命令（Windows PowerShell）**
 ```powershell
-$root = "D:\欢洛\ai测试\自动指纹重置浏览器"
+$root = $PWD.Path   # 项目根目录（在仓库根目录下执行）
 # 1) 删打包中间目录
 Remove-Item "$root\dist\win-unpacked" -Recurse -Force -ErrorAction SilentlyContinue
 # 2) 删旧版本安装包（示例：只留 2.4.5）

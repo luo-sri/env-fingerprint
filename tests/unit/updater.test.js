@@ -807,8 +807,8 @@ test('prepareSourceUpdate: 参数错误 / stagingDir 不安全时返回 {ok:fals
 test('buildInstallerScript: 生成“等待 PID → /S 静默安装 → 启动应用 → 自删除”脚本', () => {
   const tmp = makeTmp('upd-script-');
   const scriptPath = path.join(tmp, '更新 脚本', 'install-update.cmd');
-  const installerPath = 'C:\\Users\\塔林\\AppData\\Local\\Temp\\bef\\browser-env-fingerprint-Setup-2.5.0.exe';
-  const appExePath = 'C:\\Users\\塔林\\AppData\\Local\\Programs\\浏览器环境指纹插件\\浏览器环境指纹插件.exe';
+  const installerPath = 'C:\\Users\\exampleuser\\AppData\\Local\\Temp\\bef\\browser-env-fingerprint-Setup-2.5.0.exe';
+  const appExePath = 'C:\\Users\\exampleuser\\AppData\\Local\\Programs\\浏览器环境指纹插件\\浏览器环境指纹插件.exe';
 
   const out = buildInstallerScript({ installerPath, appExePath, pid: 43210, scriptPath });
   assert.strictEqual(out, scriptPath);
@@ -916,7 +916,7 @@ test('spawnInstallerScript: 以 detached + stdio ignore + windowsHide 启动 cmd
     captured = { cmd, args, opts };
     return fakeChild;
   };
-  const scriptPath = 'C:\\Users\\塔林\\AppData\\Local\\Temp\\bef update\\install-update.cmd';
+  const scriptPath = 'C:\\Users\\exampleuser\\AppData\\Local\\Temp\\bef update\\install-update.cmd';
   const child = spawnInstallerScript(scriptPath, { spawnImpl });
 
   assert.strictEqual(child, fakeChild);
