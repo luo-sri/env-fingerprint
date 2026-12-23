@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>指纹环境浏览器</title>
+<style>
+  :root {
+    --bar-bg: #f7f8fb; --bar-border: #e3e6ee; --ink: #1f2937; --dim: #6b7280;
+    --field-bg: #ffffff; --field-border: #d7dbe5; --hover: #e9ecf3; --accent: #4a7dff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bar-bg: #151821; --bar-border: #262b38; --ink: #e5e7eb; --dim: #9ca3af; --field-bg: #0f1219; --field-border: #2b3140; --hover: #222836; --accent: #6a9aff; }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    background: var(--bar-bg); color: var(--ink); font-size: 12.5px; user-select: none;
+  }
+  .bar { height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--bar-border); background: var(--bar-bg); }
+  .brand { display: flex; align-items: center; gap: 6px; padding-right: 6px; flex-shrink: 0; }
+  .brand img { width: 18px; height: 18px; border-radius: 4px; }
+  .brand-name { font-weight: 700; font-size: 12.5px; letter-spacing: .2px; }
+  .env-chip { font-size: 10.5px; color: var(--dim); background: var(--hover); border-radius: 10px; padding: 2px 8px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-btn { width: 30px; height: 30px; border-radius: 8px; border: none; background: transparent; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background .12s, color .12s, opacity .12s; flex-shrink: 0; }
+  .nav-btn:hover { background: var(--hover); }
+  .nav-btn:disabled { opacity: .35; cursor: default; }
+  .nav-btn svg { width: 16px; height: 16px; }
+  .address-wrap { flex: 1; display: flex; align-items: center; gap: 6px; height: 30px; background: var(--field-bg); border: 1px solid var(--field-border); border-radius: 15px; padding: 0 12px; min-width: 80px; transition: border-color .15s, box-shadow .15s; }
+  .address-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(74,125,255,.15); }
+  .lock { width: 13px; height: 13px; color: var(--dim); flex-shrink: 0; display: inline-flex; }
+  .lock svg { width: 13px; height: 13px; }
+  #addr { flex: 1; border: none; outline: none; background: transparent; color: var(--ink); font-size: 12px; font-family: inherit; user-select: text; min-width: 0; }
+  #addr::placeholder { color: var(--dim); }
+  .loading { width: 14px; height: 14px; border: 2px solid var(--field-border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; display: none; flex-shrink: 0; }
+  .loading.on { display: block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .home-btn { margin-left: 2px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="brand" title="指纹环境浏览器（独立环境进程）">
+    <img src="../../app-icon.ico" alt="icon" onerror="this.style.display='none'">
+    <span class="brand-name">指纹环境浏览器</span>
+    <span class="env-chip" id="env-name"></span>
+  </div>
+  <button class="nav-btn" id="btn-back" title="后退 (Alt+←)" aria-label="后退">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+  </button>
+  <button class="nav-btn" id="btn-forward" title="前进 (Alt+→)" aria-label="前进">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+  </button>
+  <button class="nav-btn" id="btn-reload" title="刷新 (F5)" aria-label="刷新">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+  </button>
+  <div class="address-wrap">
+    <span class="lock" id="lock-icon" title="当前环境使用独立代理通道">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </span>
+    <input id="addr" spellcheck="false" autocomplete="off" placeholder="输入网址或搜索关键词，回车访问" />
+    <span class="loading" id="loading"></span>
+  </div>
+  <button class="nav-btn home-btn" id="btn-home" title="环境检测首页" aria-label="环境检测首页">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg>
+  </button>
+</div>
+<script>
+(function () {
+  var api = window.envbrowser;
+  var addr = document.getElementById('addr');
+  var envName = document.getElementById('env-name');
+  var btnBack = document.getElementById('btn-back');
+  var btnFwd = document.getElementById('btn-forward');
+  var btnReload = document.getElementById('btn-reload');
+  var btnHome = document.getElementById('btn-home');
+  var loading = document.getElementById('loading');
+  var focused = false;
+
+  function shortUrl(u) {
+    if (!u) return '';
+    try {
+      var x = new URL(u);
+      if (x.protocol === 'http:' || x.protocol === 'https:') return x.href;
+      return u;
+    } catch (e) { return u; }
+  }
+
+  api.onState(function (s) {
+    if (!s) return;
+    if (s.envName && envName.textContent !== s.envName) envName.textContent = s.envName;
+    if (typeof s.canGoBack === 'boolean') btnBack.disabled = !s.canGoBack;
+    if (typeof s.canGoForward === 'boolean') btnFwd.disabled = !s.canGoForward;
+    if (typeof s.loading === 'boolean') loading.classList.toggle('on', s.loading);
+    if (typeof s.url === 'string' && document.activeElement !== addr) addr.value = s.url === 'about:blank' ? '' : shortUrl(s.url);
+    if (s.focusAddress) { addr.focus(); addr.select(); }
+  });
+
+  addr.addEventListener('focus', function () { focused = true; addr.select(); });
+  addr.addEventListener('blur', function () { focused = false; });
+  addr.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      var v = addr.value.trim();
+      if (v) api.act('navigate', v);
+      addr.blur();
+    } else if (e.key === 'Escape') {
+      addr.blur();
+    }
+  });
+  btnBack.addEventListener('click', function () { api.act('back'); });
+  btnFwd.addEventListener('click', function () { api.act('forward'); });
+  btnReload.addEventListener('click', function () { api.act('reload'); });
+  btnHome.addEventListener('click', function () { api.act('home'); });
+})();
+</script>
+</body>
+</html>

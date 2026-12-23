@@ -1,5 +1,41 @@
 # PROJECT_CHANGELOG — 变更日志
 
+## v2.5.1（2026-12-23 八项体验与架构优化：专业图标 / 官方图标缓存 / 改名与独立环境浏览器 / 设置窗口统一 / 移除独立窗口 / 滚动隔离 / GitHub 入口 / 界面美化）
+
+### 1. 标题栏图标与最大化
+- 全部改用统一 16px 线性 SVG 图标（GitHub / 版本号 / 主题 / 设置 / 最小化 / 最大化 / 关闭），关闭按钮悬停红色；`.win-btn svg` 统一 16×16。
+- 修复最大化：`window:maximize` 返回值 + `window:isMaximized` + 主进程 `maximize/unmaximize` 事件 → 按钮图标在最大化/还原间切换；支持双击标题栏空白处切换。
+- 新增 GitHub 图标按钮（版本号左侧）→ IPC `app:openRepo` → `shell.openExternal('https://github.com/luo-sri/env-fingerprint')`。
+
+### 2. 官方站点图标 + 本地缓存
+- 新增 `src/controller/favicon-cache.js`：`getFavicon()` 先读 `<dataDir>/favicon-cache/<key>.bin` 缓存；未命中时经环境代理端口（`port`/`up`）抓取站点官方 `/favicon.ico`、`/apple-touch-icon.png`（并行竞速），失败回退 Google s2 / DuckDuckGo 官方图标服务；按魔数校验 ico/png/jpeg/gif/webp/svg，拒绝 HTML 错误页；同 key 并发去重；缓存 90 天。
+- 面板服务新增 `/favicon` 端点；检测页 `buildFavicon` 改为同源 `/favicon?domain=&key=&port=&up=`，站点与快捷导航统一走缓存接口，失败降级字母徽标。
+
+### 3. 应用改名 + 独立环境浏览器
+- 应用更名为「指纹环境浏览器」：`package.json productName/build.productName/shortcutName/artifactName`、窗口标题、托盘、检测页标题、关于/欢迎/引导文案；`getDataDir()` 兼容旧版 `%APPDATA%\浏览器环境指纹插件\mirage-data`（新目录不存在时继续用旧目录）。
+- 新增 `src/browser/env-browser.js`、`env-browser.html`、`env-browser-preload.js`：`--env-browser` 模式以 `BaseWindow + WebContentsView` 创建独立环境浏览器（应用图标、标题「指纹环境浏览器 · 环境名」、顶部工具栏含后退/前进/刷新/地址栏/检测首页）；`app.setPath('userData', env-browsers/<id>)` 进程级隔离；`--proxy-server`、`--lang`、WebRTC 策略随环境配置生效。
+- 新增 `src/controller/env-browser-launcher.js`：替代系统 Chrome 启动器；写 `browser-config.json`，spawn 本应用可执行文件 `--env-browser --env-config=... --remote-debugging-port=...`；等待 CDP + 内容页 target；清理残留进程；`killStale` 用于删除环境。
+- `CdpClient` 目标选择跳过工具栏页面（`env-browser.html`）；指纹注入/取证/校验链路不变。
+- `profile-manager.remove` 删除 `env-browsers/<id>` 与旧 `chrome-profiles/<id>`（延迟 + 多次重试）；`profiles:remove` 关闭环境浏览器并 `killStale`。
+- 设置页「Chrome 配置」改为「环境浏览器」信息页；`chrome:check/redetect/selectPath/openDownload` 适配内置内核。
+
+### 4/5/6. 设置弹窗统一尺寸、滚动隔离、移除独立窗口、说明修复
+- `#settings-modal .modal-content` 固定 920×660（max 94vw/88vh）；`.settings-layout` 占满高度；仅 `.settings-panel` 内部滚动，`.settings-nav` 固定不随内容滚动。
+- 移除「独立窗口模式」HTML/JS/`appMode` 读取逻辑（环境浏览器固定带工具栏）。
+- 全局代理卡片重构：标题行 + 左对齐说明；悬浮说明改为 `#app-tooltip` 全局 fixed 气泡（JS 计算位置、自动避让视口、不被滚动容器裁切），移除 CSS `::after` 方案。
+
+### 7. GitHub 入口
+- 标题栏 GitHub SVG 图标按钮，点击打开仓库（`app:openRepo`）；preload 白名单与 `channels.test.js` 同步。
+
+### 8. 界面美化
+- 重写 `src/ui/index.css`：统一设计令牌（亮/暗）、标题栏品牌区、渐变强调线卡片、统一按钮/输入框/标签/开关、设置弹窗分区、代理池卡片、动效与滚动条；保持全部原有 ID 与交互逻辑不变。
+
+### 验证
+- `npm test` 92/92；Electron E2E 17/17（含应用改名、图标尺寸、最大化/还原、设置四页尺寸一致、滚动隔离、悬浮气泡视口内、环境浏览器进程/数据目录/图标/工具栏、删除清理、`/favicon` 缓存与代理抓取）；截图人工复核。
+- 构建 `dist/指纹环境浏览器-安装包-2.5.1.exe`、`dist/指纹环境浏览器-便携版-2.5.1.exe`。
+
+---
+
 ## v2.5.0（2026-12-23 九项用户反馈专项修复：订阅逐节点导入 / 禁止静默降级 / 浏览器隔离加固 / 连通性检测 / 图标与快捷导航 / 新建自动检测 / 性能 / 检测页重构 / 自动更新）
 
 ### 1. 订阅导入：识别全部节点，导入后只剩一小部分

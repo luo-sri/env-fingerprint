@@ -788,3 +788,47 @@ Electron E2E（隔离数据目录）                     30/30 PASS
 ### 遗留/注意
 - 自动更新要求 GitHub Release 已上传对应版本英文附件（Setup/Portable）；仅推送 main 分支版本号时安装版无法自动更新（会提示失败）。
 - 检测页在直连且受限网络下，海外站点显示不可达为真实结果。
+
+---
+
+## 2026-12-23 v2.5.1 八项体验与架构优化
+
+> 处理方式同前：逐项理解 → 根因 → 方案 → 可行性 → 实施 → 验证；隔离数据目录端到端验证 + 界面截图人工复核。
+
+### 1）标题栏图标丑 / 大小不一；最大化无效
+- 根因：按钮使用 emoji/字符（🌓 ⚙ — ▢ ×），字号与视觉大小不一致；最大化只切窗口、图标不变，且无状态回传。
+- 方案：全部换统一 16px 线性 SVG（GitHub / 版本号 / 主题 / 设置 / 最小化 / 最大化 / 关闭）；`window:maximize` 返回状态 + `window:isMaximized` + 主进程 `maximize/unmaximize` 事件同步 `.is-maximized` 切换图标；支持双击标题栏。
+- 验证：E2E 6 个可见 SVG 均 16×16、GitHub 在版本号左侧；点击最大化 `isMaximized=true` 且图标切换，再点还原。
+
+### 2）站点/快捷导航图标不是官方图标且加载慢
+- 根因：面板直接 `<img src="https://站点/favicon.ico">`，每次都走网络且部分站点无 favicon / 被拦截；失败回退 Google s2 也依赖外网。
+- 方案：新增 `favicon-cache.js` + `/favicon` 端点：先读本地缓存；未命中经环境代理端口抓取站点官方 `/favicon.ico`、`/apple-touch-icon.png`（竞速），失败回退 Google s2 / DuckDuckGo；魔数校验拒绝 HTML 错误页；同 key 并发去重；落盘 90 天。
+- 验证：单测 3 项；E2E 百度图标首次 `cached=0` 二次 `cached=1`；经环境代理端口抓到 `api.gyapi.xyz` 官方图标；无图标站点返回 404 不返回 HTML；面板 13 个图标全部走 `/favicon`。
+
+### 3）改名「指纹环境浏览器」+ 独立环境浏览器（应用图标/独立数据/删除清理）
+- 根因：旧架构启动系统 Chrome（共享 Chrome 安装与图标，用户担心数据互通且无法用应用图标区分）。
+- 方案：改名并兼容旧数据目录；新增 `--env-browser` 模式（BaseWindow + WebContentsView + 工具栏：后退/前进/刷新/地址栏/检测首页）；每环境独立进程 + 独立 `userData`（`env-browsers/<id>`）+ 应用图标 + 窗口标题；`EnvBrowserLauncher` 替换 ChromeLauncher；CDP 跳过工具栏页面；删除环境关闭进程并递归删除数据目录（延迟重试）。
+- 可行性：Electron 本身为 Chromium 内核，支持 `--remote-debugging-port`、`BaseWindow/WebContentsView`、`app.setPath('userData')`；沿用既有指纹注入/取证/校验链路。
+- 验证：E2E 启动日志为「启动环境浏览器」、无「启动 Chrome」；`browser-config.json` 含应用图标路径与环境名；数据目录在 `env-browsers/<id>`；CDP 目标含工具栏页 + 检测页内容页；删除环境后目录被清理；工具栏地址栏导航到 example.com 并可回检测首页。
+
+### 4/5/6）设置窗口尺寸不统一、独立窗口无用、说明被遮挡、滚动带动菜单
+- 方案：设置弹窗固定 920×660（视口自适应），左菜单固定 + 右内容独立滚动；移除独立窗口模式；全局代理卡片左对齐说明；悬浮说明改全局 fixed 气泡并做视口避让。
+- 验证：E2E 四个子页尺寸均 920×660；面板滚动 245px 时菜单 scrollTop 仍 0 且位置不变；气泡矩形完全在视口内（340×183）；独立窗口元素与文案均不存在。
+
+### 7）GitHub 入口
+- 版本号左侧 GitHub 图标按钮 → `app:openRepo` → 系统默认浏览器打开仓库；preload 白名单 + 通道一致性测试通过。
+
+### 8）界面美化
+- 重写 `index.css`：设计令牌、品牌标题栏、渐变强调线卡片、统一按钮/输入框/标签、设置弹窗分区、代理池卡片、深色模式与动效；保留全部 ID 与逻辑。截图复核主列表/设置代理池/悬浮提示均正常。
+
+### 测试汇总
+```
+npm test                                        92/92 PASS
+Electron E2E（隔离数据目录）                     17/17 PASS（连续多轮稳定）
+界面截图人工复核                                 通过
+构建产物：dist/指纹环境浏览器-安装包-2.5.1.exe / dist/指纹环境浏览器-便携版-2.5.1.exe
+```
+
+### 注意
+- 旧版 `appMode` 设置项已废弃（不再读取）；用户原有数据目录自动兼容。
+- 环境浏览器数据位于 `env-browsers/<id>`，删除环境会一并删除；旧版 `chrome-profiles/<id>` 也会在删除环境时清理。

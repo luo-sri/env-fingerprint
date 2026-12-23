@@ -162,12 +162,28 @@ class ProfileManager {
       this.data.defaultProfileId = this.data.profiles[0] ? this.data.profiles[0].id : null;
     }
     this._save();
-    // 清理 user-data-dir（异步，不阻塞）
+    // 清理该环境的浏览器数据目录（v2.5.1：独立环境浏览器数据 + 旧版 Chrome 配置目录）
+    // 进程退出后 Windows 可能短暂占用缓存文件 → 延迟 + 多次重试，确保目录被删干净
     try {
-      const dir = this.userDataDir(id);
-      if (fs.existsSync(dir)) {
-        // 延迟删除，避免 Chrome 仍占用文件
-        setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }, 3000);
+      const dirs = [
+        path.join(this.dataDir, 'env-browsers', id),
+        this.userDataDir(id)
+      ];
+      const removeDir = (dir, left) => {
+        try {
+          if (!fs.existsSync(dir)) return;
+          fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+          if (fs.existsSync(dir) && left > 0) {
+            if (this.logger) this.logger.warn('环境数据目录未删净，稍后重试', { dir: path.basename(dir), left });
+            setTimeout(() => removeDir(dir, left - 1), 1200);
+          }
+        } catch (e) {
+          if (this.logger) this.logger.warn('删除环境数据目录失败，稍后重试', { dir: path.basename(dir), left, err: String(e && e.code || e) });
+          if (left > 0) setTimeout(() => removeDir(dir, left - 1), 1200);
+        }
+      };
+      for (const dir of dirs) {
+        if (fs.existsSync(dir)) setTimeout(() => removeDir(dir, 12), 1500);
       }
     } catch (e) {}
     return true;

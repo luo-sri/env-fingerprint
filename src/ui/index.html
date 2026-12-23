@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>浏览器环境指纹插件</title>
+  <title>指纹环境浏览器</title>
   <link rel="icon" href="../../app-icon.ico">
   <link rel="stylesheet" href="index.css">
 </head>
@@ -12,15 +12,37 @@
   <header id="titlebar">
     <div class="logo">
       <img src="../../app-icon.ico" alt="icon" class="logo-icon">
-      <span>浏览器环境指纹插件</span>
+      <div class="logo-text">
+        <span class="logo-title">指纹环境浏览器</span>
+        <span class="logo-sub">多环境隔离 · 独立代理 · 独立指纹</span>
+      </div>
     </div>
-    <div class="window-controls">
-      <button id="btn-version" class="version-badge" title="当前版本">v--</button>
-      <button id="btn-theme" class="win-btn" title="主题切换">🌓</button>
-      <button id="btn-settings" class="win-btn" title="设置">⚙</button>
-      <button id="btn-min" class="win-btn" title="最小化">—</button>
-      <button id="btn-max" class="win-btn" title="最大化">▢</button>
-      <button id="btn-close" class="win-btn" title="隐藏到托盘">×</button>
+    <div class="titlebar-right">
+      <div class="top-actions">
+        <button id="btn-github" class="win-btn" title="打开 GitHub 仓库" aria-label="GitHub 仓库">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18.92-.26 1.9-.39 2.88-.39.98 0 1.96.13 2.88.39 2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A10.51 10.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+        </button>
+        <button id="btn-version" class="version-badge" title="当前版本">v--</button>
+        <button id="btn-theme" class="win-btn" title="切换主题" aria-label="切换主题">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>
+        </button>
+        <button id="btn-settings" class="win-btn" title="设置" aria-label="设置">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+      <span class="win-sep"></span>
+      <div class="window-controls">
+        <button id="btn-min" class="win-btn" title="最小化" aria-label="最小化">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+        </button>
+        <button id="btn-max" class="win-btn" title="最大化" aria-label="最大化">
+          <svg class="ic-max" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+          <svg class="ic-restore" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="12" height="12" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg>
+        </button>
+        <button id="btn-close" class="win-btn close" title="关闭到托盘" aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -216,7 +238,7 @@
           <nav class="settings-nav">
             <button class="settings-tab active" data-tab="general">常规</button>
             <button class="settings-tab" data-tab="proxypool">IP 代理池</button>
-            <button class="settings-tab" data-tab="chrome">Chrome 配置</button>
+            <button class="settings-tab" data-tab="chrome">环境浏览器</button>
             <button class="settings-tab" data-tab="about">关于</button>
           </nav>
           <!-- 内容区 -->
@@ -394,54 +416,45 @@
                 </label>
                 <span style="font-size: 11px; color: var(--text-dim);">免费代理时效短，建议开启自动刷新</span>
               </div>
-              <div class="pool-toolbar" style="margin-top: 8px;">
-                <label style="font-size: 12px; display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                  <input type="checkbox" id="set-app-mode" style="width: auto; margin: 0;">
-                  🪟 独立窗口模式
-                  <span class="tip-icon" data-tip="开启后：环境浏览器以 --app 方式启动，没有地址栏和标签栏，看起来像一个独立 App（窗口标题显示「浏览器环境指纹插件 · 环境名」），适合只使用单一网站/检测页的场景。关闭时（默认）：普通 Chrome 窗口，保留地址栏和多标签页，方便同时浏览多个网站。无论是否开启，浏览器都使用该环境独立的配置目录和独立代理，不会使用你电脑上日常 Chrome 的书签/Cookie/登录态。">?</span>
-                </label>
-                <span style="font-size: 11px; color: var(--text-dim);">无地址栏/标签栏，像独立 App 一样打开；关闭则为普通 Chrome 窗口（保留标签页，方便多开网站）</span>
-              </div>
-
-              <!-- 全局代理（类 VPN 系统级转发） -->
-              <div id="global-proxy-box" style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-hover);">
-                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-                  <label style="font-size:13px; font-weight:600; display:flex; align-items:center; gap:8px; cursor:pointer;">
-                    <input type="checkbox" id="global-proxy-toggle" style="width:auto; margin:0;">
-                    🌐 全局代理（系统代理模式）
-                    <span class="tip-icon" data-tip="作用：把 Windows 系统代理指向内置内核的本地端口，让电脑上「其他遵循系统代理的软件」（如浏览器、部分客户端）也走当前订阅节点访问外网。什么时候需要打开：只有当你希望环境浏览器以外的软件也走代理时才需要。平时使用环境浏览器不需要打开它——每个环境浏览器本身已经通过独立通道走自己的节点。注意：开启后影响全局网络，退出本应用时会自动恢复原系统代理设置。需要先导入订阅并让内置内核运行。">?</span>
+              <!-- 全局代理（系统代理模式） -->
+              <div id="global-proxy-box" class="feature-card">
+                <div class="feature-head">
+                  <label class="feature-title">
+                    <input type="checkbox" id="global-proxy-toggle">
+                    <span>🌐 全局代理（系统代理模式）</span>
+                    <span class="tip-icon" data-tip="作用：把 Windows 系统代理指向内置内核的本地端口，让电脑上「其他遵循系统代理的软件」（如其他浏览器、部分客户端）也走当前订阅节点访问外网。什么时候需要打开：只有当你希望环境浏览器以外的软件也走代理时才需要；平时使用环境浏览器不需要打开它——每个环境浏览器本身已经通过独立通道走自己的节点。注意：开启后影响全局网络，退出本应用时会自动恢复原系统代理设置。需要先导入订阅并让内置内核运行。">?</span>
                   </label>
-                  <span id="global-proxy-state" style="font-size:11px; color:var(--text-dim);"></span>
-                  <span style="font-size:11px; color:var(--text-dim); margin-left:auto;">仅影响其他软件的系统代理；环境浏览器各自独立走代理，无需开启。退出应用自动恢复</span>
+                  <span id="global-proxy-state" class="feature-state"></span>
                 </div>
+                <div class="feature-desc">作用：让电脑上其他遵循系统代理的软件也走当前节点。仅在使用环境浏览器以外的软件时需要开启；环境浏览器各自独立走代理，无需开启。退出应用会自动恢复原系统代理。</div>
               </div>
 
               <div id="core-status" style="margin-top: 10px; padding: 8px 12px; font-size: 11px; display: flex; gap: 14px; align-items: center; border-radius: 8px; background: var(--bg-hover);"></div>
               <div id="pool-list" class="pool-list"></div>
               <div id="pool-stats" class="pool-stats"></div>
             </div>
-            <!-- Chrome 配置 -->
+            <!-- 环境浏览器 -->
             <div class="tab-panel" data-panel="chrome">
               <div class="chrome-status">
                 <div class="chrome-info-row">
-                  <span class="chrome-label">安装状态：</span>
+                  <span class="chrome-label">内核状态：</span>
                   <span id="chrome-status-text" class="chrome-value">检测中...</span>
                 </div>
                 <div class="chrome-info-row">
-                  <span class="chrome-label">安装路径：</span>
+                  <span class="chrome-label">内核说明：</span>
                   <span id="chrome-path-text" class="chrome-value">-</span>
                 </div>
                 <div class="chrome-info-row">
-                  <span class="chrome-label">版本：</span>
+                  <span class="chrome-label">Chromium 版本：</span>
                   <span id="chrome-version-text" class="chrome-value">-</span>
                 </div>
               </div>
-              <div class="chrome-actions">
-                <button id="btn-chrome-download" class="primary-btn">🌐 打开 Chrome 官方下载</button>
-                <button id="btn-chrome-select" class="action-btn">📂 手动选择 Chrome 路径</button>
-                <button id="btn-chrome-redetect" class="action-btn">🔄 重新检测</button>
+              <div class="setting-desc" style="margin: 0 0 14px; line-height: 1.8;">
+                ✅ 每个环境启动的都是本应用内置的<b>独立环境浏览器进程</b>（Chromium 内核 + 应用图标），不再启动你电脑上的 Chrome。<br>
+                ✅ 一个环境对应一个独立浏览器进程与独立数据目录（Cookie / 缓存 / 登录态 / 本地存储互不共享）。<br>
+                ✅ 删除环境时会一并关闭该环境浏览器并删除其数据目录；关闭浏览器不会影响其他环境。
               </div>
-              <div class="setting-row" style="margin-top: 16px;">
+              <div class="setting-row" style="margin-top: 8px;">
                 <label>代理验证目标</label>
                 <select id="set-net-test-host" class="set-input">
                   <option value="example.com">通用网站（example.com，默认，判断代理是否生效）</option>
@@ -449,19 +462,19 @@
                   <option value="chatgpt.com">ChatGPT（严格，需过 Cloudflare 的代理）</option>
                 </select>
               </div>
-              <div style="margin-top: 8px; font-size: 11px; color: var(--text-dim);">
+              <div class="setting-desc" style="margin-top: 8px;">
                 💡 默认用 example.com 验证「代理是否真正生效（出口 IP 是否为代理 IP）」。选 Google/ChatGPT 严格模式时，免费代理大多过不了风控会被筛掉，要稳定访问外网请用付费/住宅代理。
               </div>
             </div>
             <!-- 关于 -->
             <div class="tab-panel" data-panel="about">
               <div class="about-info">
-                <h3>浏览器环境指纹插件</h3>
+                <h3>指纹环境浏览器</h3>
                 <p id="about-version">版本 --</p>
-                <p>基于真实 Chrome + CDP 指纹注入的多身份环境管理工具</p>
+                <p>内置 Chromium 内核的独立环境浏览器：一个环境 = 独立浏览器进程 + 独立数据目录 + 独立指纹 + 独立代理出口 IP</p>
                 <p>指纹引擎：20+ 维度覆盖（UA/Platform/WebGL/Canvas/时区/语言/硬件等）</p>
                 <p>代理隔离：一环境一独立内核通道 + 独立节点 + 独立出口 IP（对标指纹浏览器）</p>
-                <p>支持：身份隔离 / 一键换 IP / 选节点 / 热切换 / 代理池 / 订阅节点 / 主题切换</p>
+                <p>支持：独立环境浏览器 / 身份隔离 / 一键换 IP / 选节点 / 代理池 / 订阅节点 / 自动更新 / 主题切换</p>
               </div>
             </div>
           </div>
@@ -672,27 +685,27 @@
     <div class="modal-overlay"></div>
     <div class="modal-content" style="max-width: 600px;">
       <div class="modal-header">
-        <h2>欢迎使用 浏览器环境指纹插件</h2>
+        <h2>欢迎使用 指纹环境浏览器</h2>
       </div>
       <div class="modal-body" style="max-height: 60vh;">
         <div class="welcome-content">
           <h3>📌 这是什么？</h3>
-          <p>本应用为真实 Chrome 浏览器添加多身份环境管理能力。每个环境拥有独立的浏览器指纹（UA、时区、语言、硬件、GPU 等 20+ 维度），实现身份隔离。</p>
+          <p>本应用为每个身份环境启动独立的「指纹环境浏览器」进程（内置 Chromium 内核 + 应用图标 + 独立数据目录），并注入 20+ 维度浏览器指纹，实现真正互不影响的多环境隔离。</p>
 
           <h3>🚀 如何使用？</h3>
           <ol>
             <li>在主界面点击「+ 新建环境」创建多个身份环境</li>
-            <li>点击「🌐 启动」打开 Chrome（指纹自动注入）</li>
-            <li>点击「🔄 换环境」一键切换指纹（无需关闭浏览器）</li>
+            <li>点击「启动」打开该环境专属的环境浏览器（指纹自动注入）</li>
+            <li>点击「换环境」一键切换指纹（无需关闭浏览器）</li>
             <li>在「设置」中配置代理、时区、主题等</li>
           </ol>
 
           <h3>⚠️ 注意事项</h3>
           <ul>
-            <li>需要本机已安装 Google Chrome 浏览器</li>
-            <li>每个环境使用独立的浏览器数据目录（Cookie/书签/密码完全隔离）</li>
+            <li>无需安装 Google Chrome：环境浏览器内核已内置</li>
+            <li>每个环境使用独立的浏览器进程与数据目录（Cookie/缓存/登录态完全隔离）</li>
             <li>指纹注入通过 CDP 协议实现，启动/切换时会自动验证</li>
-            <li>免费公共代理 IP 不稳定，建议替换为付费代理</li>
+            <li>删除环境会同时关闭该环境浏览器并删除其数据目录</li>
           </ul>
 
           <h3>📋 免责声明</h3>
@@ -723,6 +736,9 @@
       </div>
     </div>
   </div>
+
+  <!-- 全局悬浮提示（追加到 body，避免被设置面板滚动容器裁切） -->
+  <div id="app-tooltip" class="app-tooltip hidden" role="tooltip"></div>
 
   <script src="index.js" defer></script>
 </body>

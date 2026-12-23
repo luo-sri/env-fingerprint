@@ -8,7 +8,8 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const { pathToFileURL } = require('url');
-const { ChromeLauncher, buildProxyArg } = require('./chrome-launcher');
+const { buildProxyArg } = require('./chrome-launcher');
+const { EnvBrowserLauncher } = require('./env-browser-launcher');
 const { CdpClient } = require('./cdp-client');
 const { ProfileManager } = require('./profile-manager');
 const { Logger } = require('./logger');
@@ -19,6 +20,14 @@ const { ProxyChannelManager } = require('./proxy-channel');
 const { LocalProxyRelay } = require('./proxy-relay');
 const { egressViaProxy, directEgressIp, localPublicIp } = require('./egress');
 const updater = require('./updater');
+const faviconCache = require('./favicon-cache');
+
+// 独立环境浏览器模式：同一个可执行文件被控制器以 `--env-browser` 启动时，
+// 直接运行环境浏览器进程（每环境一个独立进程 + 独立数据目录 + 应用图标）。
+const IS_ENV_BROWSER = process.argv.includes('--env-browser');
+if (IS_ENV_BROWSER) {
+  require('../browser/env-browser').start();
+}
 
 // 环境检测面板（由本地 HTTP 服务提供，避免 file:// 下 fetch 受限，且能携带校验参数）
 const FP_PANEL_FILE = path.join(__dirname, '..', 'ui', 'fp-panel.html');
@@ -35,10 +44,10 @@ function shouldDisableGpu() {
     return !!(raw && raw.disableGpu === true);
   } catch (e) { return false; }
 }
-if (shouldDisableGpu()) app.disableHardwareAcceleration();
+if (!IS_ENV_BROWSER && shouldDisableGpu()) app.disableHardwareAcceleration();
 
 // 设置 Windows 应用 ID，确保任务栏图标正确显示（否则 frame:false 窗口显示 Electron 默认图标）
-app.setAppUserModelId('com.mirage.browser');
+if (!IS_ENV_BROWSER) app.setAppUserModelId('com.mirage.browser');
 
 // ---- 代理地区 → 时区 + 语言 映射（确保 IP 地理位置与浏览器指纹一致）----
 const REGION_FP_MAP = {
@@ -413,15 +422,10 @@ function getFpPanelUrl(profile, extra) {
 }
 
 /**
- * 统一的浏览器启动参数：默认打开本地占位页（连接 CDP 注入指纹后立即导航到检测页），
- * 并按设置决定是否用 --app 独立窗口模式。所有启动点必须走这里。
+ * 统一的浏览器启动参数：默认打开环境检测页。所有启动点必须走这里。
  */
 function browserLaunchOpts(profile, extra) {
-  const o = Object.assign({ url: getFpPanelUrl(profile) }, extra || {});
-  if (o.appMode === undefined) {
-    try { o.appMode = settingsStore.read('settings', {}).appMode === true; } catch (e) { o.appMode = false; }
-  }
-  return o;
+  return Object.assign({ url: getFpPanelUrl(profile) }, extra || {});
 }
 
 /** 本机真实公网 IP（与通道管理器共享 10 分钟缓存 + 并发去重）—— 用于识别"出口 IP 仍是本机 IP"的泄漏场景 */
@@ -574,6 +578,34 @@ function startPanelServer() {
           res.end(htmlCache);
           return;
         }
+        if (u.pathname === '/favicon') {
+          const domain = String(u.searchParams.get('domain') || '').trim().toLowerCase();
+          const key = String(u.searchParams.get('key') || domain).replace(/[^a-z0-9._-]/gi, '_').slice(0, 80);
+          if (!/^[a-z0-9.-]+$/.test(domain)) {
+            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('bad domain');
+            return;
+          }
+          const r = await faviconCache.getFavicon({
+            domain, key,
+            port: u.searchParams.get('port') || '',
+            up: u.searchParams.get('up') || '',
+            cacheDir: path.join(getDataDir(), 'favicon-cache')
+          });
+          if (r && r.buffer) {
+            res.writeHead(200, {
+              'Content-Type': r.contentType || 'image/x-icon',
+              'Cache-Control': 'public, max-age=86400',
+              'X-Favicon-Source': r.source || '',
+              'X-Favicon-Cached': r.cached ? '1' : '0'
+            });
+            res.end(r.buffer);
+          } else {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end('no favicon');
+          }
+          return;
+        }
         if (u.pathname === '/probe') {
           const r = await probeUrlViaProxy({
             url: u.searchParams.get('url') || '',
@@ -622,7 +654,16 @@ function getDataDir() {
   // v2.4.5：允许用 MIRAGE_DATA_DIR 指定数据目录
   //   用途：便携版把数据放 U 盘 / 演示截图用隔离目录（不碰用户真实环境）/ 多实例隔离测试
   if (process.env.MIRAGE_DATA_DIR) return path.resolve(process.env.MIRAGE_DATA_DIR);
-  return path.join(app.getPath('userData'), 'mirage-data');
+  // v2.5.1：应用更名为「指纹环境浏览器」，兼容旧版「浏览器环境指纹插件」的数据目录（不丢用户环境/订阅）
+  try {
+    const appData = app.getPath('appData');
+    const cur = path.join(appData, '指纹环境浏览器', 'mirage-data');
+    const legacy = path.join(appData, '浏览器环境指纹插件', 'mirage-data');
+    if (!fs.existsSync(cur) && fs.existsSync(legacy)) return legacy;
+    return cur;
+  } catch (e) {
+    return path.join(app.getPath('userData'), 'mirage-data');
+  }
 }
 
 // ---- 快速代理 HTTPS CONNECT 验证（HTTP 代理专用）----
@@ -800,13 +841,10 @@ async function initComponents() {
   const dataDir = getDataDir();
   logger = new Logger(dataDir);
   const chromeVersion = process.versions.chrome || '120.0.0.0';
-  launcher = new ChromeLauncher(logger, dataDir);
-  // 加载用户自定义 Chrome 路径
-  const s = new Store(dataDir).read('settings', {});
-  if (s.customChromePath && fs.existsSync(s.customChromePath)) {
-    launcher.chromePath = s.customChromePath;
-  }
+  // v2.5.1：不再启动系统 Chrome —— 每个环境启动本应用自己的独立环境浏览器进程
+  launcher = new EnvBrowserLauncher(logger, dataDir);
   // 加载用户自定义代理验证目标（默认 example.com，可切换 chatgpt.com 严格模式）
+  const s = new Store(dataDir).read('settings', {});
   if (s.netTestHost && /^[a-zA-Z0-9.-]+$/.test(s.netTestHost)) {
     NET_TEST_HOST = s.netTestHost;
   }
@@ -844,7 +882,7 @@ async function initComponents() {
     }
   } catch (e) { logger.warn('代理池模板预置失败', { err: String(e) }); }
 
-  logger.info('浏览器环境指纹插件初始化完成', { dataDir, chromeVersion });
+  logger.info('指纹环境浏览器初始化完成', { dataDir, chromeVersion });
 }
 
 /**
@@ -945,7 +983,7 @@ function createWindow() {
     height: mh,
     minWidth: 800,
     minHeight: 500,
-    title: '浏览器环境指纹插件',
+    title: '指纹环境浏览器',
     frame: false,
     transparent: false,
     alwaysOnTop: false,
@@ -978,6 +1016,10 @@ function createWindow() {
     }, 500);
   });
 
+  // 最大化状态变化通知 UI（图标在"最大化/还原"之间切换）
+  mainWindow.on('maximize', () => { try { mainWindow.webContents.send('window:maximized', true); } catch (e) {} });
+  mainWindow.on('unmaximize', () => { try { mainWindow.webContents.send('window:maximized', false); } catch (e) {} });
+
   mainWindow.on('close', (e) => {
     if (forceQuit) return;
     e.preventDefault();
@@ -1001,7 +1043,7 @@ function createTray() {
     }}
   ]);
   tray.setContextMenu(contextMenu);
-  tray.setToolTip('浏览器环境指纹插件');
+  tray.setToolTip('指纹环境浏览器');
   tray.on('click', () => { if (mainWindow) mainWindow.show(); });
 }
 
@@ -1359,8 +1401,10 @@ function setupIpc() {
     return profiles._public(newProfile);
   });
   ipcMain.handle('profiles:remove', async (e, id) => {
-    // 先关闭该身份的 Chrome
-    if (cdp.isConnected(id)) { cdp.disconnect(id); launcher.close(id); }
+    // 先关闭该环境的独立环境浏览器（含残留进程），再删除环境与其浏览器数据目录
+    if (cdp.isConnected(id)) { try { cdp.disconnect(id); } catch (e2) {} }
+    try { launcher.close(id); } catch (e2) {}
+    try { if (launcher.killStale) launcher.killStale(id); } catch (e2) {}
     if (relay) { try { await relay.close(id); } catch (e2) {} }
     const ok = profiles.remove(id);
     if (ok && channels) { try { await channels.release(id); } catch (e2) {} }
@@ -1932,10 +1976,6 @@ function setupIpc() {
       // ---------- 2. 启动浏览器（检测页在指纹注入前只显示占位，不加载外部资源 → reload 注入极快）----------
       const launchOpts = Object.assign({}, opts || {});
       launchOpts.url = (opts && opts.url) ? opts.url : getFpPanelUrl(profile);
-      // 独立窗口模式（设置项）：--app 启动 → 无地址栏/标签栏，像独立 App
-      if (launchOpts.appMode === undefined) {
-        launchOpts.appMode = settingsStore.read('settings', {}).appMode === true;
-      }
 
       const tLaunch = Date.now();
       const result = await launcher.launch(profile, launchOpts);
@@ -2374,52 +2414,32 @@ function setupIpc() {
     }
     return false;
   });
+  ipcMain.handle('window:isMaximized', () => !!(mainWindow && mainWindow.isMaximized()));
 
-  // Chrome 检测
+  // 环境浏览器内核检测（v2.5.1：不再依赖系统 Chrome，每个环境启动本应用内置的独立环境浏览器）
   ipcMain.handle('chrome:check', () => ({
-    available: launcher.isAvailable(),
-    path: launcher.chromePath,
-    version: process.versions.chrome
+    available: true,
+    builtin: true,
+    path: '内置环境浏览器（Chromium ' + (process.versions.chrome || '') + '）',
+    version: process.versions.chrome,
+    electron: process.versions.electron
   }));
 
-  // 重新检测 Chrome
-  ipcMain.handle('chrome:redetect', () => {
-    const s = settingsStore.read('settings', {});
-    delete s.customChromePath;
-    settingsStore.write('settings', s);
-    // 重新查找
-    const found = launcher._findChrome ? launcher._findChrome() : null;
-    if (found) {
-      launcher.chromePath = found;
-      return { ok: true, path: found };
-    }
-    launcher.chromePath = null;
-    return { ok: false };
-  });
+  // 重新检测（保留通道兼容旧 UI；内置内核恒可用）
+  ipcMain.handle('chrome:redetect', () => ({ ok: true, builtin: true, path: '内置环境浏览器（Chromium ' + (process.versions.chrome || '') + '）' }));
 
-  // 手动选择 Chrome 路径
-  ipcMain.handle('chrome:selectPath', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: '选择 Chrome 可执行文件',
-      filters: [{ name: '可执行文件', extensions: ['exe'] }],
-      properties: ['openFile']
-    });
-    if (!result.canceled && result.filePaths[0]) {
-      const customPath = result.filePaths[0];
-      if (fs.existsSync(customPath)) {
-        launcher.chromePath = customPath;
-        const s = settingsStore.read('settings', {});
-        s.customChromePath = customPath;
-        settingsStore.write('settings', s);
-        return { ok: true, path: customPath };
-      }
-    }
-    return { ok: false };
-  });
+  // 手动选择路径（已不需要：环境浏览器为内置内核）
+  ipcMain.handle('chrome:selectPath', async () => ({ ok: false, builtin: true, error: '环境浏览器为内置内核，无需选择路径' }));
 
-  // 打开 Chrome 下载页
+  // 旧"打开 Chrome 下载页"入口：改为打开项目仓库
   ipcMain.handle('chrome:openDownload', () => {
-    shell.openExternal('https://www.google.com/chrome/');
+    shell.openExternal('https://github.com/luo-sri/env-fingerprint');
+    return { ok: true };
+  });
+
+  // 打开项目 GitHub 仓库（标题栏 GitHub 图标）
+  ipcMain.handle('app:openRepo', () => {
+    shell.openExternal('https://github.com/luo-sri/env-fingerprint');
     return { ok: true };
   });
 
@@ -3229,13 +3249,14 @@ function setupIpc() {
   }
 }
 
+if (!IS_ENV_BROWSER) {
 app.whenReady().then(async () => {
   try {
     await initComponents();
     setupIpc();
     createWindow();
     createTray();
-    logger.info('浏览器环境指纹插件启动');
+    logger.info('指纹环境浏览器启动');
     // 重型初始化不阻塞窗口显示
     setTimeout(() => { initBackground().catch(e => logger && logger.warn('后台初始化失败', { err: String(e) })); }, 50);
   } catch (err) {
@@ -3277,6 +3298,7 @@ app.on('before-quit', () => {
   }
   if (proxyCore) { proxyCore.stop().catch(() => {}); }
 });
+}
 
 /**
  * 默认代理池模板 — 真实可用代理 IP（已批量测试验证）

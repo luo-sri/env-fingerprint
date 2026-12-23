@@ -1,15 +1,15 @@
 {
   "name": "browser-env-fingerprint-plugin",
-  "productName": "浏览器环境指纹插件",
-  "version": "2.5.0",
-  "description": "给正式版 Chrome 加多身份隔离：一环境 = 独立指纹 + 独立代理出口 IP + 独立 Cookie/扩展",
+  "productName": "指纹环境浏览器",
+  "version": "2.5.1",
+  "description": "指纹环境浏览器：一个环境 = 独立指纹 + 独立代理出口 IP + 独立浏览器进程/数据目录（内置 Chromium 内核）",
   "main": "src/controller/main.js",
   "license": "MIT",
   "author": "Browser Env Fingerprint Plugin contributors",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/unit/fp-gen.test.js tests/unit/core.test.js tests/unit/subscription.test.js tests/unit/channels.test.js tests/unit/proxy-channel-state.test.js tests/unit/storage.test.js tests/unit/geo.test.js tests/unit/updater.test.js tests/unit/fallback.test.js",
+    "test": "node --test tests/unit/fp-gen.test.js tests/unit/core.test.js tests/unit/subscription.test.js tests/unit/channels.test.js tests/unit/proxy-channel-state.test.js tests/unit/storage.test.js tests/unit/geo.test.js tests/unit/updater.test.js tests/unit/fallback.test.js tests/unit/favicon.test.js",
     "test:relay": "node tests/integration/test-relay.js",
     "test:egress": "node tests/integration/test-egress.js",
     "test:sources": "node --test tests/integration/test-sources.js",
@@ -22,7 +22,7 @@
   },
   "build": {
     "appId": "com.mirage.browserenv",
-    "productName": "浏览器环境指纹插件",
+    "productName": "指纹环境浏览器",
     "icon": "app-icon.ico",
     "copyright": "Copyright © 2026 Browser Env Fingerprint Plugin contributors",
     "files": [
@@ -56,12 +56,12 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "浏览器环境指纹插件",
+      "shortcutName": "指纹环境浏览器",
       "deleteAppDataOnUninstall": false,
-      "artifactName": "浏览器环境指纹插件-安装包-${version}.${ext}"
+      "artifactName": "指纹环境浏览器-安装包-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "浏览器环境指纹插件-便携版-${version}.${ext}"
+      "artifactName": "指纹环境浏览器-便携版-${version}.${ext}"
     },
     "extraResources": [
       {

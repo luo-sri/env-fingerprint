@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>浏览器环境指纹插件 · 环境检测</title>
+<title>指纹环境浏览器 · 环境检测</title>
 <style>
 /* ==================== 主题变量 ==================== */
 :root {
@@ -675,7 +675,7 @@ button { font-family: inherit; }
           </svg>
         </div>
         <div class="brand-text">
-          <h1>浏览器环境检测面板</h1>
+          <h1>指纹环境浏览器 · 环境检测</h1>
           <p id="hero-sub">代理链路 · 出口 IP · 站点连通性 · 系统与指纹</p>
         </div>
       </div>
@@ -852,7 +852,7 @@ button { font-family: inherit; }
     };
   } catch (e) {}
   // 标题带上产品名与环境名：任务栏悬停、标题栏显示的都是本项目品牌
-  document.title = '浏览器环境指纹插件' + (P.env ? ' · ' + P.env : '') + ' · 环境检测';
+  document.title = '指纹环境浏览器' + (P.env ? ' · ' + P.env : '') + ' · 环境检测';
 
   /* ==================== 主题（自动跟随系统 + 手动切换） ==================== */
   var THEME_KEY = 'fp-panel-theme-v1';
@@ -920,8 +920,10 @@ button { font-family: inherit; }
     box.appendChild(frag);
   }
 
-  /* ==================== 站点图标（真实 favicon，两级降级，绝不破图） ==================== */
-  // 1) 站点自身 /favicon.ico；2) Google s2 favicons 服务；3) 字母/emoji 圆形徽标
+  /* ==================== 站点图标（官方 favicon + 服务端本地缓存） ==================== */
+  // 统一走同源 /favicon：主进程优先抓取站点官方 /favicon.ico、/apple-touch-icon.png，
+  // 失败回退 Google s2 / DuckDuckGo 官方图标服务，并落盘缓存（下次毫秒级返回）。
+  // 仍失败时降级为字母/emoji 圆形徽标，绝不破图。
   function buildFavicon(o) {
     var wrap = document.createElement('span');
     wrap.className = 'fav';
@@ -936,17 +938,17 @@ button { font-family: inherit; }
     img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
 
-    var step = 0;
+    var failed = false;
     img.addEventListener('error', function () {
-      if (step === 0) {
-        step = 1;
-        img.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(o.domain) + '&sz=64';
-      } else if (step === 1) {
-        step = 2;
-        wrap.classList.add('is-fallback');
-      }
+      if (failed) return;
+      failed = true;
+      wrap.classList.add('is-fallback');
     });
-    img.src = o.icon || ('https://' + o.domain + '/favicon.ico');
+    var q = '/favicon?domain=' + encodeURIComponent(o.domain)
+      + '&key=' + encodeURIComponent(o.key || o.domain)
+      + '&port=' + encodeURIComponent(P.port || '')
+      + '&up=' + encodeURIComponent(P.up || '');
+    img.src = q;
 
     var badge = document.createElement('span');
     badge.className = 'fav-badge';
@@ -1419,7 +1421,7 @@ button { font-family: inherit; }
       dot.id = 'dot-' + s.key;
       item.appendChild(dot);
 
-      item.appendChild(buildFavicon({ domain: hostOf(s.url), badge: s.badge, color: s.color }));
+      item.appendChild(buildFavicon({ key: s.key, domain: hostOf(s.url), badge: s.badge, color: s.color }));
 
       var nm = document.createElement('span');
       nm.className = 'site-name';
@@ -1621,8 +1623,8 @@ button { font-family: inherit; }
 
   /* ==================== 快捷导航（纯入口，不计入连通性判定） ==================== */
   var QUICK_NAV = [
-    { name: '超划算光语api大模型中转站', url: 'https://api.gyapi.xyz', domain: 'api.gyapi.xyz', badge: '光', color: '#7c3aed' },
-    { name: 'VPN机场2元包月100G', url: 'https://xn--9kqz23b19z.com/#/register?code=rvXuDJ94', domain: 'xn--9kqz23b19z.com', badge: 'V', color: '#0ea5e9' }
+    { key: 'qn-gyapi', name: '超划算光语api大模型中转站', url: 'https://api.gyapi.xyz', domain: 'api.gyapi.xyz', badge: '光', color: '#7c3aed' },
+    { key: 'qn-vpn2', name: 'VPN机场2元包月100G', url: 'https://xn--9kqz23b19z.com/#/register?code=rvXuDJ94', domain: 'xn--9kqz23b19z.com', badge: 'V', color: '#0ea5e9' }
   ];
 
   function renderQuickNav() {
@@ -1637,7 +1639,7 @@ button { font-family: inherit; }
       a.rel = 'noopener noreferrer';
       a.title = q.name + ' — ' + q.url;
 
-      a.appendChild(buildFavicon({ domain: q.domain, badge: q.badge, color: q.color }));
+      a.appendChild(buildFavicon({ key: q.key, domain: q.domain, badge: q.badge, color: q.color }));
 
       var info = document.createElement('span');
       info.className = 'qn-info';

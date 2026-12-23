@@ -30,7 +30,7 @@ class CdpClient {
     await this._send(browserConn, 'Target.setDiscoverTargets', { discover: true });
 
     const targets = await this._getTargets(port);
-    const pages = targets.filter((t) => t.type === 'page');
+    const pages = targets.filter((t) => t.type === 'page' && this._isContentTarget(t));
 
     const script = buildInjectionScript(profile.fingerprint);
     const targetConns = new Map(); // targetId -> conn (保持连接)
@@ -52,7 +52,7 @@ class CdpClient {
     browserWs.on('message', (data) => {
       try {
         const msg = JSON.parse(data.toString());
-        if (msg.method === 'Target.targetCreated' && msg.params.targetInfo.type === 'page') {
+        if (msg.method === 'Target.targetCreated' && msg.params.targetInfo.type === 'page' && this._isContentTarget(msg.params.targetInfo)) {
           const ti = msg.params.targetInfo;
           // 注意：targetCreated 事件的 targetInfo 不含 webSocketDebuggerUrl（CDP 规范），
           // 且字段名是 targetId（不是 id，id 是 /json/list 的字段名）。
@@ -88,6 +88,7 @@ class CdpClient {
         const targets = await this._getTargets(port);
         const t = targets.find(x => x.id === targetId);
         if (t && t.webSocketDebuggerUrl) {
+          if (!this._isContentTarget(t)) return; // 跳过环境浏览器顶部工具栏页面
           const conn = await this._injectToTarget(t, profile, script);
           if (conn) {
             targetConns.set(targetId, conn);
@@ -285,7 +286,7 @@ class CdpClient {
         res.on('end', () => { try { resolve(JSON.parse(body)); } catch (e) { reject(e); } });
       }).on('error', reject);
     });
-    const page = targets.find(t => t.type === 'page');
+    const page = this._pickPage(targets);
     if (!page) return { matched: false, error: 'no page target' };
 
     const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -342,16 +343,17 @@ class CdpClient {
     // v2.5.0：reload 是异步的，页面可能还在加载 → 轮询重试直到指纹脚本挂载（最多 ~1.5s），
     // 不再依赖调用方固定等待，也不会因为抢在 reload 前校验而误报"指纹未生效"。
     let nav = null;
-    for (let attempt = 0; attempt < 12; attempt++) {
+    // 环境浏览器首帧加载在部分机器上可能较慢：最多等 ~4.5s（每 150ms 重试）
+    for (let attempt = 0; attempt < 30; attempt++) {
       try {
         const result = await _send('Runtime.evaluate', { expression: expr, returnByValue: true });
         const raw = result && result.result && result.result.value;
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed.fp === true || attempt === 11) { nav = parsed; break; }
+          if (parsed.fp === true || attempt === 29) { nav = parsed; break; }
         }
       } catch (e) { /* 页面正在导航，稍后重试 */ }
-      await new Promise(r => setTimeout(r, 120));
+      await new Promise(r => setTimeout(r, 150));
     }
     ws.close();
     if (!nav) return { matched: false, error: '指纹脚本未生效（页面未完成加载）' };
@@ -620,11 +622,28 @@ class CdpClient {
     try { return JSON.parse(v); } catch (e) { return { ok: false, detail: '检测异常' }; }
   }
 
+  /** 是否为真正的网页内容目标（排除环境浏览器顶部工具栏页面） */
+  _isContentTarget(t) {
+    if (!t) return false;
+    const u = String(t.url || '');
+    if (/env-browser\.html/i.test(u)) return false;
+    if (u.startsWith('devtools://')) return false;
+    return true;
+  }
+
+  /** 选择内容页面 target（优先有 WS 地址的） */
+  _pickPage(targets) {
+    const list = Array.isArray(targets) ? targets : [];
+    const pages = list.filter(t => t && t.type === 'page');
+    return pages.find(t => this._isContentTarget(t) && t.webSocketDebuggerUrl) ||
+      pages.find(t => t.webSocketDebuggerUrl) || null;
+  }
+
   /** 连接到第一个 page target（网络检测用） */
   async _connectPageWs(port) {
     try {
       const targets = await this._getTargets(port);
-      const page = targets.find(t => t.type === 'page');
+      const page = this._pickPage(targets);
       if (!page || !page.webSocketDebuggerUrl) return null;
       const ws = new WebSocket(page.webSocketDebuggerUrl);
       await new Promise((resolve, reject) => {

@@ -12,7 +12,7 @@ const channels = [
   'profiles:fallbackCandidates', 'profiles:applyFallback',
   'chrome:launch', 'chrome:close', 'chrome:incognito', 'chrome:switchEnv', 'chrome:fpcheck',
   'chrome:check', 'chrome:selectPath', 'chrome:openDownload', 'chrome:redetect', 'chrome:status',
-  'window:minimize', 'window:close', 'window:maximize',
+  'window:minimize', 'window:close', 'window:maximize', 'window:isMaximized',
   'settings:get', 'settings:set',
   'util:readClipboard',
   'proxypool:get', 'proxypool:set', 'proxypool:test', 'proxypool:testAll', 'proxypool:probe', 'proxypool:reset', 'proxypool:sync',
@@ -20,7 +20,7 @@ const channels = [
   'proxypool:coreStatus', 'proxypool:coreDownload', 'proxypool:coreGroups', 'proxypool:coreSwitchNode', 'proxypool:coreStop',
   'proxypool:globalProxyStatus', 'proxypool:globalProxyEnable', 'proxypool:globalProxyDisable',
   'proxypool:tagRegions', 'proxypool:healthCheck',
-  'app:version', 'app:checkUpdate', 'app:downloadUpdate', 'app:restartUpdate'
+  'app:version', 'app:checkUpdate', 'app:downloadUpdate', 'app:restartUpdate', 'app:openRepo'
 ];
 
 contextBridge.exposeInMainWorld('mirage', {
@@ -43,6 +43,9 @@ contextBridge.exposeInMainWorld('mirage', {
     }
     if (channel === 'app:updateProgress') {
       ipcRenderer.on('app:updateProgress', (e, data) => callback(data));
+    }
+    if (channel === 'window:maximized') {
+      ipcRenderer.on('window:maximized', (e, flag) => callback(flag));
     }
   }
 });

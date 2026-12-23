@@ -1,6 +1,6 @@
-# 浏览器环境指纹插件（Browser Env Fingerprint Plugin）
+# 指纹环境浏览器（Browser Env Fingerprint Plugin）
 
-![version](https://img.shields.io/badge/version-2.5.0-blue)
+![version](https://img.shields.io/badge/version-2.5.1-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![electron](https://img.shields.io/badge/Electron-43-47848F)
 ![chrome](https://img.shields.io/badge/Chrome-real%20browser-4285F4)
@@ -62,6 +62,7 @@
 ## 核心特性
 
 ### 环境与指纹
+- 🧭 **独立环境浏览器**：每个环境一个独立浏览器进程（内置 Chromium 内核 + 应用图标 + 独立数据目录），不再启动系统 Chrome；删除环境会同时关闭进程并删除其数据目录
 - 🌐 **多环境管理**：卡片式环境列表，一键启动 / 停止 / 克隆 / 删除
 - 🎭 **全维度指纹**：UA、平台、CPU 核数、内存、屏幕、DPR、WebGL 厂商/渲染器、Canvas 噪声、音频指纹、时区、语言、字体列表、插件、`webdriver=false`
 - 🌍 **地区模板**：中/美/日/港/台/英/韩/新/德/法/俄…（时区跟随代理地区，语言固定简体中文）
@@ -78,7 +79,7 @@
 - 🌐 **全局代理（系统代理模式）**：可选功能，把 Windows 系统代理指向内核，让其他遵循系统代理的软件也走代理（退出自动恢复）；环境浏览器各自独立走代理，平时无需开启
 
 ### 检测与诊断
-- 📊 **环境检测页**：出口 IP、归属地、时区/语言、WebGL/Canvas 指纹、webdriver 状态；现代卡片式布局、站点图标、快捷导航
+- 📊 **环境检测页**：出口 IP、归属地、时区/语言、WebGL/Canvas 指纹、webdriver 状态；现代卡片式布局、官方站点图标（本地缓存）、快捷导航
 - 🚀 **海外站点实时测速**：Google / YouTube / ChatGPT / X / Facebook / Instagram / Wikipedia / GitHub / Netflix，一键点击直达，并给出「能不能翻墙」的明确结论（服务端经环境代理通道兜底探测，减少误报）
 - 🏷 **版本号与自动更新**：标题栏显示当前版本；GitHub 仓库有新版本时版本号变红提醒，点击确认后自动下载，重启应用完成更新（无需手动运行安装程序）
 
@@ -92,7 +93,7 @@
 |---|---|
 | 操作系统 | Windows 10 / 11（主要支持）；macOS / Linux 未完整验证 |
 | Node.js | ≥ 18（推荐 20+） |
-| Google Chrome | 需要本机已安装正式版 Chrome（程序会自动探测安装路径） |
+| 环境浏览器 | **无需安装 Google Chrome**：每个环境启动本应用内置的独立环境浏览器进程（Chromium 内核 + 应用图标 + 独立数据目录） |
 | 网络 | 首次安装依赖建议用国内镜像（仓库内 `.npmrc` 已配置 npmmirror） |
 
 ### 安装与运行（开发模式）
@@ -114,10 +115,10 @@ npm start            # 启动控制器
 
 到 [Releases](../../releases) 下载：
 
-- `浏览器环境指纹插件-安装包-x.y.z.exe` —— 一键安装（NSIS，可自选目录、建桌面/开始菜单快捷方式、带卸载）
-- `浏览器环境指纹插件-便携版-x.y.z.exe` —— 免安装便携版，双击即用，可放 U 盘
+- `指纹环境浏览器-安装包-x.y.z.exe` —— 一键安装（NSIS，可自选目录、建桌面/开始菜单快捷方式、带卸载）
+- `指纹环境浏览器-便携版-x.y.z.exe` —— 免安装便携版，双击即用，可放 U 盘
 
-双击安装 → 桌面快捷方式 → 打开即用。首次启动会在 `%APPDATA%\浏览器环境指纹插件\` 下创建数据目录。
+双击安装 → 桌面快捷方式 → 打开即用。首次启动会在 `%APPDATA%\指纹环境浏览器\` 下创建数据目录（旧版 `%APPDATA%\浏览器环境指纹插件\mirage-data\` 会自动兼容读取，不丢数据）。
 
 ### 三步上手
 
@@ -261,12 +262,13 @@ flowchart LR
 
 | 内容 | 路径 |
 |---|---|
-| 环境配置 | `%APPDATA%\浏览器环境指纹插件\mirage-data\profiles.json` |
-| 设置 | `%APPDATA%\浏览器环境指纹插件\mirage-data\settings.json` |
-| 代理池 | `%APPDATA%\浏览器环境指纹插件\mirage-data\proxypool.json` |
-| 运行日志 | `%APPDATA%\浏览器环境指纹插件\mirage-data\controller.log` |
-| 各环境 Chrome 数据 | `%APPDATA%\浏览器环境指纹插件\mirage-data\chrome-profiles\<环境ID>\` |
-| 内核工作目录 | `%APPDATA%\浏览器环境指纹插件\mirage-data\proxy-core\` |
+| 环境配置 | `%APPDATA%\指纹环境浏览器\mirage-data\profiles.json` |
+| 设置 | `%APPDATA%\指纹环境浏览器\mirage-data\settings.json` |
+| 代理池 | `%APPDATA%\指纹环境浏览器\mirage-data\proxypool.json` |
+| 运行日志 | `%APPDATA%\指纹环境浏览器\mirage-data\controller.log` |
+| 各环境独立浏览器数据 | `%APPDATA%\指纹环境浏览器\mirage-data\env-browsers\<环境ID>\`（删除环境时一并删除） |
+| 站点图标本地缓存 | `%APPDATA%\指纹环境浏览器\mirage-data\favicon-cache\` |
+| 内核工作目录 | `%APPDATA%\指纹环境浏览器\mirage-data\proxy-core\` |
 
 > 迁移到新电脑：拷走整个 `mirage-data` 目录即可（`chrome-profiles` 体积大，可按需不带）。
 

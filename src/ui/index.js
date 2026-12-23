@@ -232,6 +232,58 @@ function $$(s) { return document.querySelectorAll(s); }
 function esc(s) { return String(s || '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])); }
 function short(s, n) { return s && s.length > n ? s.slice(0, n) + '\u2026' : (s || ''); }
 
+// ---- 全局悬浮提示（追加到 body，避免被设置面板滚动容器裁切）----
+let appTooltipEl = null;
+let appTooltipTarget = null;
+function initTooltips() {
+  appTooltipEl = document.getElementById('app-tooltip');
+  if (!appTooltipEl) {
+    appTooltipEl = document.createElement('div');
+    appTooltipEl.id = 'app-tooltip';
+    appTooltipEl.className = 'app-tooltip hidden';
+    document.body.appendChild(appTooltipEl);
+  }
+  const show = (el) => {
+    const text = el && el.getAttribute && el.getAttribute('data-tip');
+    if (!text) return;
+    appTooltipTarget = el;
+    appTooltipEl.textContent = text;
+    appTooltipEl.classList.remove('hidden');
+    const r = el.getBoundingClientRect();
+    const tw = appTooltipEl.offsetWidth;
+    const th = appTooltipEl.offsetHeight;
+    let left = r.left + r.width / 2 - tw / 2;
+    left = Math.max(12, Math.min(window.innerWidth - tw - 12, left));
+    let top = r.bottom + 10;
+    if (top + th > window.innerHeight - 12) top = Math.max(12, r.top - th - 10);
+    appTooltipEl.style.left = left + 'px';
+    appTooltipEl.style.top = top + 'px';
+  };
+  const hide = (el) => {
+    if (el && appTooltipTarget && el !== appTooltipTarget) return;
+    appTooltipTarget = null;
+    appTooltipEl.classList.add('hidden');
+  };
+  document.addEventListener('mouseover', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (t) show(t);
+  });
+  document.addEventListener('mouseout', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (t) hide(t);
+  });
+  document.addEventListener('focusin', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (t) show(t);
+  });
+  document.addEventListener('focusout', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (t) hide(t);
+  });
+  window.addEventListener('resize', () => hide());
+  document.addEventListener('scroll', () => hide(), true);
+}
+
 let toastTimer = null;
 function toast(msg, type) {
   let el = $('#toast');
@@ -368,8 +420,28 @@ async function init() {
   // 窗口控制
   $('#btn-min').addEventListener('click', () => api.invoke('window:minimize'));
   $('#btn-close').addEventListener('click', () => api.invoke('window:close'));
-  $('#btn-max').addEventListener('click', () => api.invoke('window:maximize'));
+  const setMaximizedUi = (flag) => {
+    const btn = $('#btn-max');
+    if (!btn) return;
+    btn.classList.toggle('is-maximized', !!flag);
+    btn.title = flag ? '还原' : '最大化';
+    btn.setAttribute('aria-label', flag ? '还原' : '最大化');
+  };
+  $('#btn-max').addEventListener('click', async () => {
+    try { const r = await api.invoke('window:maximize'); setMaximizedUi(r === true); } catch (e) {}
+  });
+  api.invoke('window:isMaximized').then(r => setMaximizedUi(r === true)).catch(() => {});
+  if (api.on) api.on('window:maximized', (flag) => setMaximizedUi(!!flag));
+  // 双击标题栏空白处切换最大化/还原
+  const tb = $('#titlebar');
+  if (tb) tb.addEventListener('dblclick', async (e) => {
+    if (e.target.closest('button, input, select, a')) return;
+    try { const r = await api.invoke('window:maximize'); setMaximizedUi(r === true); } catch (err) {}
+  });
+  const ghBtn = $('#btn-github');
+  if (ghBtn) ghBtn.addEventListener('click', () => api.invoke('app:openRepo').catch(() => {}));
   $('#btn-theme').addEventListener('click', cycleTheme);
+  initTooltips();
 
   // 代理池同步进度实时反馈（v2.2.8 文本 → v2.3.0 可视化进度条）
   api.on('proxypool:syncProgress', (data) => {
@@ -926,8 +998,8 @@ const guideSteps = [
     onEnter: null, onExit: null
   },
   {
-    title: '🌐 启动浏览器',
-    text: '点击卡片上的「启动」按钮打开 Chrome，指纹会自动注入并弹出验证结果。',
+    title: '🌐 启动环境',
+    text: '点击卡片上的「启动」按钮，启动该环境专属的独立环境浏览器（内置 Chromium 内核 + 应用图标），指纹自动注入并校验。',
     selector: '.profile-card .pc-btn[data-action="launch"]',
     onEnter: null, onExit: null
   },
@@ -962,8 +1034,8 @@ const guideSteps = [
     onExit: null
   },
   {
-    title: '🎨 Chrome 配置',
-    text: '如果系统未检测到 Chrome，可在此手动选择路径或下载安装。\n应用使用真实 Chrome，你的书签、扩展、密码等完全兼容。',
+    title: '🧭 环境浏览器',
+    text: '每个环境都是独立的浏览器进程与独立数据目录，删除环境会一并删除该环境浏览器数据，互不影响。\n无需安装系统 Chrome，内核已内置。',
     selector: '.settings-tab[data-tab="chrome"]',
     onEnter: () => {
       const tab = document.querySelector('.settings-tab[data-tab="chrome"]');
@@ -1780,9 +1852,6 @@ async function loadSettings() {
     // 定时自动同步
     $('#set-auto-sync').checked = s.autoSyncEnabled !== false;
     $('#set-auto-sync-interval').value = String(parseInt(s.autoSyncInterval) || 30);
-    // 独立窗口模式
-    const amEl = $('#set-app-mode');
-    if (amEl) amEl.checked = s.appMode === true;
     // 显示/隐藏代理联动区
     updateProxyModeUI(s.proxyMode || 'none');
     // 加载手动代理
@@ -1852,19 +1921,6 @@ function initSettings() {
     toast('\u540c\u6b65\u95f4\u9694\u5df2\u4fdd\u5b58', 'ok');
   });
 
-  // 独立窗口模式（--app）：让环境浏览器看起来像独立 App（无地址栏/标签栏）
-  const appModeEl = $('#set-app-mode');
-  if (appModeEl) {
-    api.invoke('settings:get').then(s => { appModeEl.checked = s.appMode === true; }).catch(() => {});
-    appModeEl.addEventListener('change', async (e) => {
-      const s = await api.invoke('settings:get');
-      await api.invoke('settings:set', Object.assign(s, { appMode: e.target.checked }));
-      toast(e.target.checked
-        ? '\u5df2\u5f00\u542f\u72ec\u7acb\u7a97\u53e3\u6a21\u5f0f\uff08\u4e0b\u6b21\u542f\u52a8\u751f\u6548\uff09'
-        : '\u5df2\u6062\u590d\u666e\u901a Chrome \u7a97\u53e3\uff08\u4fdd\u7559\u6807\u7b7e\u9875\uff09', 'ok');
-    });
-  }
-
   // 手动代理保存/测试
   $('#btn-manual-save').addEventListener('click', async () => {
     const proxy = {
@@ -1923,21 +1979,21 @@ function initSettings() {
     $('.settings-tab[data-tab="proxypool"]').click();
   });
 
-  // Chrome 配置
-  $('#btn-chrome-download').addEventListener('click', () => api.invoke('chrome:openDownload'));
-  $('#btn-chrome-select').addEventListener('click', async () => {
+  // 环境浏览器内核信息（内置内核，无需选择/下载 Chrome）
+  if ($('#btn-chrome-download')) $('#btn-chrome-download').addEventListener('click', () => api.invoke('chrome:openDownload'));
+  if ($('#btn-chrome-select')) $('#btn-chrome-select').addEventListener('click', async () => {
     const r = await api.invoke('chrome:selectPath');
     if (r.ok) {
-      toast('Chrome \u8def\u5f84\u5df2\u8bbe\u7f6e: ' + r.path, 'ok');
+      toast('Chrome 路径已设置: ' + r.path, 'ok');
       $('#chrome-warn').classList.add('hidden');
       loadSettings();
     }
-    else { toast('\u672a\u9009\u62e9\u6587\u4ef6', 'err'); }
+    else { toast(r.error || '环境浏览器为内置内核，无需选择路径', 'ok'); }
   });
-  $('#btn-chrome-redetect').addEventListener('click', async () => {
+  if ($('#btn-chrome-redetect')) $('#btn-chrome-redetect').addEventListener('click', async () => {
     const r = await api.invoke('chrome:redetect');
-    if (r.ok) { toast('\u5df2\u91cd\u65b0\u68c0\u6d4b\u5230 Chrome: ' + r.path, 'ok'); }
-    else { toast('\u672a\u68c0\u6d4b\u5230 Chrome\uff0c\u8bf7\u624b\u52a8\u9009\u62e9\u6216\u4e0b\u8f7d', 'err'); }
+    if (r.ok) { toast('内置环境浏览器就绪', 'ok'); }
+    else { toast('环境浏览器检测失败', 'err'); }
     loadSettings();
   });
 
