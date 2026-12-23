@@ -63,6 +63,18 @@ function getRandomPort() {
   });
 }
 
+function isPortAlive(port, timeoutMs) {
+  return new Promise((resolve) => {
+    if (!port) return resolve(false);
+    const sock = net.connect(Number(port), '127.0.0.1');
+    let done = false;
+    const fin = (ok) => { if (done) return; done = true; try { sock.destroy(); } catch (e) {} resolve(ok); };
+    const t = setTimeout(() => fin(false), timeoutMs || 400);
+    sock.on('connect', () => { clearTimeout(t); fin(true); });
+    sock.on('error', () => { clearTimeout(t); fin(false); });
+  });
+}
+
 // ---- 等待 CDP 端口就绪 ----
 function waitForCdp(port, timeoutMs) {
   const deadline = Date.now() + (timeoutMs || 15000);
@@ -77,12 +89,12 @@ function waitForCdp(port, timeoutMs) {
             const info = JSON.parse(body);
             resolve(info);
           } catch (e) {
-            setTimeout(check, 300);
+            setTimeout(check, 150);
           }
         });
       });
-      req.on('error', () => setTimeout(check, 300));
-      req.setTimeout(2000, () => { req.destroy(); setTimeout(check, 300); });
+      req.on('error', () => setTimeout(check, 150));
+      req.setTimeout(1500, () => { req.destroy(); setTimeout(check, 150); });
     }
     check();
   });
@@ -113,6 +125,38 @@ class ChromeLauncher {
   }
 
   /**
+   * 清理占用同一 user-data-dir 的残留 Chrome（见 launch 内说明）。
+   * 只有检测到该目录的 DevToolsActivePort 仍可连通时才执行，正常启动无额外开销。
+   */
+  async _killStaleProfileChrome(dataRoot, profileId) {
+    try {
+      const existing = this.instances.get(profileId);
+      if (existing) {
+        try { existing.process.kill(); } catch (e) {}
+        this.instances.delete(profileId);
+        await new Promise(r => setTimeout(r, 300));
+      }
+      let port = 0;
+      try {
+        const f = path.join(dataRoot, 'DevToolsActivePort');
+        if (fs.existsSync(f)) port = parseInt(String(fs.readFileSync(f, 'utf8')).split(/\r?\n/)[0], 10) || 0;
+      } catch (e) {}
+      if (!port || !(await isPortAlive(port, 350))) return;
+      if (this.logger) this.logger.warn('发现残留 Chrome 占用环境目录，先清理再启动', { profileId, port });
+      try {
+        const { execFileSync } = require('child_process');
+        const ps = [
+          "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\"",
+          "| Where-Object { $_.CommandLine -like '*chrome-profiles\\" + profileId + "*' }",
+          "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        ].join(' ');
+        execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 6000, stdio: 'ignore' });
+      } catch (e) {}
+      await new Promise(r => setTimeout(r, 400));
+    } catch (e) {}
+  }
+
+  /**
    * 启动一个 Chrome 实例（对应一个身份）
    * @param {object} profile  身份配置（含 id, fingerprint, proxy）
    * @param {object} options  { ephemeral, incognito, url }
@@ -126,6 +170,12 @@ class ChromeLauncher {
     // user-data-dir：与 profile-manager.userDataDir() 一致
     const dataRoot = path.join(this.dataDir, 'chrome-profiles', profile.id);
     fs.mkdirSync(dataRoot, { recursive: true });
+
+    // 关键（v2.5.0）：清理占用同一 user-data-dir 的残留 Chrome。
+    // 若上次异常退出/应用重启后旧 Chrome 还活着，新启动的 chrome.exe 会把命令行
+    // 转交给旧进程（Singleton 机制）→ 旧进程没有新的 --proxy-server 参数，
+    // 用户看到的就是"打开了原生 Chrome、代理没生效"。
+    await this._killStaleProfileChrome(dataRoot, profile.id);
 
     const args = [
       `--user-data-dir=${dataRoot}`,
@@ -156,6 +206,10 @@ class ChromeLauncher {
 
     // 代理参数（见文件末尾 buildProxyArg 的详细说明）
     const proxyArg = buildProxyArg(profile);
+    const px = (profile && profile.proxy) || {};
+    if (px.mode && px.mode !== 'none' && !proxyArg) {
+      throw new Error('代理已启用但无法生成 --proxy-server 参数，已拒绝以直连方式启动（避免真实 IP 泄漏）');
+    }
     if (proxyArg) args.push(proxyArg);
 
     // 无痕
@@ -172,7 +226,7 @@ class ChromeLauncher {
     }
     // 不传 url → Chrome 打开默认首页
 
-    this.logger.info('启动 Chrome', { profileId: profile.id, port, args: args.join(' ').slice(0, 200) });
+    this.logger.info('启动 Chrome', { profileId: profile.id, port, proxyArg: proxyArg || '(直连)', userDataDir: dataRoot, args: args.join(' ').slice(0, 220) });
 
     const child = spawn(this.chromePath, args, {
       detached: false,

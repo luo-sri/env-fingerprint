@@ -14,6 +14,130 @@ let subscribeParsed = null; // 订阅解析结果缓存（供导入使用）
 let poolPage = 1; // 代理池分页（v2.4.5：几百条代理一次性渲染会明显掉帧）
 const POOL_PAGE_SIZE = 60;
 let poolFilterKey = ''; // 筛选条件指纹，变化时回到第一页
+let appSettings = {}; // 设置缓存（避免每次弹窗都走一次 IPC）
+let updateInfo = null; // 最近一次检查到的更新信息
+let updatePrepared = false; // 更新包是否已下载并准备就绪
+let fallbackCtx = null; // 降级确认弹窗上下文 { profileId, result, kind, retry }
+let renderScheduled = false;
+
+/** 合并同一帧内的多次重绘请求（避免检测状态更新时反复重建整个列表） */
+function scheduleRender() {
+  if (renderScheduled) return;
+  renderScheduled = true;
+  requestAnimationFrame(() => { renderScheduled = false; renderList(); });
+}
+
+// ---- 版本号与自动更新（v2.5.0）----
+async function initVersion() {
+  try {
+    const v = await api.invoke('app:version');
+    appSettings.__version = v.version;
+    const badge = $('#btn-version');
+    if (badge) {
+      badge.textContent = 'v' + v.version;
+      badge.title = '当前版本 v' + v.version + '（点击检查更新）';
+    }
+    const about = $('#about-version');
+    if (about) about.textContent = '版本 ' + v.version;
+  } catch (e) {}
+  // 不阻塞首屏：稍后后台检查 GitHub 最新版本
+  setTimeout(() => { checkForUpdate(false); }, 1500);
+}
+
+async function checkForUpdate(manual) {
+  try {
+    const r = await api.invoke('app:checkUpdate');
+    updateInfo = r;
+    const badge = $('#btn-version');
+    if (r && r.ok && r.hasUpdate) {
+      if (badge) {
+        badge.textContent = 'v' + r.currentVersion + ' → v' + r.latestVersion;
+        badge.classList.add('has-update');
+        badge.title = '发现新版本 v' + r.latestVersion + '，点击更新';
+      }
+      if (manual) toast('发现新版本 v' + r.latestVersion + '，点击左上角版本号更新', 'ok');
+    } else {
+      if (badge) badge.classList.remove('has-update');
+      if (manual) toast(r && r.ok ? ('当前已是最新版本 v' + r.currentVersion) : ('检查更新失败：' + ((r && r.error) || '网络不可用')), r && r.ok ? 'ok' : 'err');
+    }
+    if (manual && !$('#update-modal').classList.contains('hidden')) renderUpdateModal();
+  } catch (e) {
+    if (manual) toast('检查更新失败：' + e, 'err');
+  }
+}
+
+function renderUpdateModal() {
+  const body = $('#update-body');
+  const btnStart = $('#btn-update-start');
+  const btnRestart = $('#btn-update-restart');
+  const btnCheck = $('#btn-update-check');
+  const progWrap = $('#update-progress-wrap');
+  const cur = (appSettings.__version || (updateInfo && updateInfo.currentVersion) || '');
+  const title = $('#update-title');
+  if (updatePrepared) {
+    title.textContent = '更新已就绪';
+    body.innerHTML = '<div style="font-size:15px;font-weight:700;color:var(--ok,#16a34a);">✓ 新版本 v' + esc(updateInfo.latestVersion) + ' 已下载并准备完成</div>' +
+      '<p style="margin-top:8px;color:var(--text-dim);">点击「立即重启并完成更新」，应用会自动完成安装并重新启动，无需你手动运行安装程序。</p>';
+    btnStart.classList.add('hidden'); btnCheck.classList.add('hidden'); progWrap.classList.add('hidden');
+    btnRestart.classList.remove('hidden');
+    return;
+  }
+  progWrap.classList.add('hidden');
+  btnRestart.classList.add('hidden');
+  if (updateInfo && updateInfo.ok && updateInfo.hasUpdate) {
+    title.textContent = '发现新版本 v' + updateInfo.latestVersion;
+    const notes = updateInfo.notes ? String(updateInfo.notes).slice(0, 1200) : '';
+    body.innerHTML =
+      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+        '<span class="version-badge">当前 v' + esc(cur) + '</span><span style="color:var(--text-dim);">→</span>' +
+        '<span class="version-badge has-update" style="animation:none;">最新 v' + esc(updateInfo.latestVersion) + '</span>' +
+      '</div>' +
+      (notes ? '<div class="update-notes">' + esc(notes) + '</div>' : '') +
+      '<p style="margin-top:10px;color:var(--text-dim);font-size:12px;">点击「立即更新」后会自动下载新版本；下载完成后提示你重启应用完成安装。</p>';
+    btnStart.classList.remove('hidden'); btnCheck.classList.remove('hidden');
+  } else if (updateInfo && updateInfo.ok) {
+    title.textContent = '检查更新';
+    body.innerHTML = '<div style="font-size:14px;">✓ 当前已是最新版本 <b>v' + esc(cur) + '</b></div>' +
+      '<p style="margin-top:8px;color:var(--text-dim);font-size:12px;">仓库地址：' + esc(updateInfo.repo || 'luo-sri/env-fingerprint') + '</p>';
+    btnStart.classList.add('hidden'); btnCheck.classList.remove('hidden');
+  } else {
+    title.textContent = '检查更新';
+    body.innerHTML = '<div style="color:var(--danger);">✗ 检查更新失败：' + esc((updateInfo && updateInfo.error) || '无法访问 GitHub') + '</div>' +
+      '<p style="margin-top:8px;color:var(--text-dim);font-size:12px;">请检查网络后点击「重新检查」。</p>';
+    btnStart.classList.add('hidden'); btnCheck.classList.remove('hidden');
+  }
+}
+
+async function startUpdate() {
+  if (!updateInfo || !updateInfo.hasUpdate) return;
+  const btnStart = $('#btn-update-start');
+  const btnCheck = $('#btn-update-check');
+  const progWrap = $('#update-progress-wrap');
+  const label = $('#update-progress-label');
+  const pct = $('#update-progress-pct');
+  const fill = $('#update-progress-fill');
+  btnStart.disabled = true; btnStart.textContent = '正在下载…';
+  btnCheck.classList.add('hidden');
+  progWrap.classList.remove('hidden');
+  label.textContent = '正在下载新版本…';
+  pct.textContent = '0%'; fill.style.width = '0%';
+  try {
+    const r = await api.invoke('app:downloadUpdate');
+    if (r && r.ok) {
+      updatePrepared = true;
+      renderUpdateModal();
+      toast('更新包已下载完成，请重启应用完成更新', 'ok');
+    } else {
+      $('#update-body').innerHTML += '<div style="color:var(--danger);margin-top:10px;">✗ 更新失败：' + esc((r && r.error) || '下载失败') + '</div>';
+      btnStart.disabled = false; btnStart.textContent = '立即更新';
+      btnCheck.classList.remove('hidden');
+    }
+  } catch (e) {
+    $('#update-body').innerHTML += '<div style="color:var(--danger);margin-top:10px;">✗ 更新异常：' + esc(String(e)) + '</div>';
+    btnStart.disabled = false; btnStart.textContent = '立即更新';
+    btnCheck.classList.remove('hidden');
+  }
+}
 
 // ---- 时区中文化映射 ----
 const TZ_CN_MAP = {
@@ -232,6 +356,7 @@ async function init() {
   // 检查首次使用
   try {
     const s = await api.invoke('settings:get');
+    appSettings = s || {};
     if (s.theme) applyTheme(s.theme);
     if (!s.welcomed) {
       $('#welcome-modal').classList.remove('hidden');
@@ -277,6 +402,50 @@ async function init() {
       '<span style="color:#6afa6a">可用 ' + (d.ok || 0) + '</span>' +
       '<span style="color:var(--accent)">' + pct + '%</span>';
   });
+
+  // 版本号 + 自动更新（v2.5.0）
+  const verBtn = $('#btn-version');
+  if (verBtn) verBtn.addEventListener('click', () => {
+    if (!updateInfo) { checkForUpdate(true); }
+    $('#update-progress-wrap').classList.add('hidden');
+    renderUpdateModal();
+    $('#update-modal').classList.remove('hidden');
+  });
+  $('#btn-update-close').addEventListener('click', () => $('#update-modal').classList.add('hidden'));
+  $('#btn-update-close2').addEventListener('click', () => $('#update-modal').classList.add('hidden'));
+  $('#btn-update-check').addEventListener('click', () => { updatePrepared = false; checkForUpdate(true); });
+  $('#btn-update-start').addEventListener('click', () => startUpdate());
+  $('#btn-update-restart').addEventListener('click', async () => {
+    const btn = $('#btn-update-restart');
+    btn.disabled = true; btn.textContent = '正在重启…';
+    try {
+      const r = await api.invoke('app:restartUpdate');
+      if (r && !r.ok) {
+        toast('重启更新失败：' + (r.error || ''), 'err');
+        btn.disabled = false; btn.textContent = '立即重启并完成更新';
+      }
+    } catch (e) {
+      toast('重启更新失败：' + e, 'err');
+      btn.disabled = false; btn.textContent = '立即重启并完成更新';
+    }
+  });
+  if (api.on) {
+    api.on('app:updateProgress', (d) => {
+      if (!d) return;
+      const label = $('#update-progress-label');
+      const pct = $('#update-progress-pct');
+      const fill = $('#update-progress-fill');
+      const p = d.percent != null ? Math.max(0, Math.min(100, Math.round(d.percent))) : (d.total ? Math.round((d.received / d.total) * 100) : 0);
+      if (label) label.textContent = d.label || (d.phase === 'extract' ? '正在解压/准备更新…' : (d.phase === 'download' ? '正在下载新版本…' : '准备中…'));
+      if (pct) pct.textContent = p + '%';
+      if (fill) fill.style.width = p + '%';
+    });
+  }
+
+  // 降级确认弹窗
+  $('#btn-fallback-close').addEventListener('click', closeFallbackModal);
+  $('#btn-fallback-cancel').addEventListener('click', closeFallbackModal);
+  $('#btn-fallback-ok').addEventListener('click', confirmFallback);
 
   // 设置
   $('#btn-settings').addEventListener('click', () => { loadSettings(); $('#settings-modal').classList.remove('hidden'); });
@@ -410,6 +579,8 @@ async function init() {
           opt.dataset.username = p.username || '';
           opt.dataset.password = p.password || '';
           opt.dataset.region = p.region || '';
+          opt.dataset.node = p.node || '';
+          opt.dataset.source = p.source || '';
           // 地区标签：国家-城市（无地区则标注未知）
           const country = p.region ? (p.region.includes('-') ? p.region.split('-')[1] : p.region) : '';
           const regionLabel = country ? (country + (p.city ? '-' + p.city : '')) : '未知地区';
@@ -508,6 +679,8 @@ async function init() {
           username: opt.dataset.username,
           password: opt.dataset.password,
           region: opt.dataset.region,
+          node: opt.dataset.node || undefined,
+          source: opt.dataset.source || (opt.dataset.host === '127.0.0.1' ? 'subscription' : 'ai'),
           _testResult: 'ok'
         }],
         poolIndex: 0,
@@ -538,12 +711,30 @@ async function init() {
     if (r && r.error) { toast('\u521b\u5efa\u5931\u8d25: ' + r.error, 'err'); return; }
     toast('\u5df2\u521b\u5efa\u73af\u5883\u300c' + name + '\u300d\uff08\u6307\u7eb9\u5df2\u53bb\u91cd\uff09', 'ok');
     await loadProfiles();
+    // v2.5.0（需求6）：新建环境后自动检测 IP 连通性（无需手动点击「检测 IP」），
+    // 检测只读、不会自动切换节点；失败时按设置决定是否弹窗让用户确认降级。
+    if (r && r.id && r.proxy && r.proxy.mode && r.proxy.mode !== 'none') {
+      const createdId = r.id;
+      proxyStatus[createdId] = { mode: r.proxy.mode, usable: null };
+      scheduleRender();
+      const cr = await checkOneProxy(createdId, true);
+      if (cr && cr.usable === false) {
+        if (cr.needFallback) handleFallback(createdId, cr, () => checkOneProxy(createdId, true));
+        else toast('新环境 IP 检测未通过：' + (cr.detail || '代理不可用'), 'err');
+      } else if (cr && cr.usable === true) {
+        toast('✓ 新环境 IP 检测通过，出口 IP ' + cr.egressIp, 'ok');
+      }
+    }
   });
   // 回车确认
   $('#new-profile-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-new-confirm').click(); });
 
-  // 搜索
-  $('#search-input').addEventListener('input', () => renderList());
+  // 搜索（防抖：避免每次按键都重建整个列表）
+  let searchTimer = null;
+  $('#search-input').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => renderList(), 120);
+  });
 
   // 检测每个环境的 IP 可用性（v2.2.8）
   $('#btn-check-ip').addEventListener('click', async () => {
@@ -696,6 +887,7 @@ async function init() {
     }
   });
 
+  initVersion();
   await loadProfiles({ autoCheck: true });
   try {
     const status = await api.invoke('chrome:status');
@@ -913,8 +1105,8 @@ async function loadProfiles(opts) {
   try { profileList = await api.invoke('profiles:list'); } catch (e) { toast('\u52a0\u8f7d\u5931\u8d25: ' + e, 'err'); return; }
   renderList();
   // v2.4：不再每次刷新都打网络检测（会拖慢启动）。
-  // 只有首次进入或显式要求时才自动检测，其余由用户点「检测 IP」触发。
-  if (opts && opts.autoCheck) checkAllEnvProxies();
+  // v2.5.0：自动检测延后到首屏渲染完成之后异步执行，且只读（不切换节点/代理）。
+  if (opts && opts.autoCheck) setTimeout(() => { checkAllEnvProxies(); }, 900);
 }
 
 // ---- 检测所有环境 IP 可用性（v2.4：以真实出口 IP 为准）----
@@ -924,12 +1116,12 @@ async function checkAllEnvProxies() {
     if (p.proxy && p.proxy.mode !== 'none') proxyStatus[p.id] = { mode: p.proxy.mode, usable: null };
     else proxyStatus[p.id] = { mode: 'none', usable: null };
   });
-  renderList();
+  scheduleRender();
   try {
     const r = await api.invoke('profiles:checkAllProxies');
     if (r.ok && r.results) {
       Object.assign(proxyStatus, r.results);
-      renderList();
+      scheduleRender();
       if (selectedProfileId) {
         const p = profileList.find(pp => pp.id === selectedProfileId);
         if (p) renderDetailProxy(p);
@@ -944,15 +1136,15 @@ async function checkAllEnvProxies() {
   }
 }
 
-/** 检测单个环境的出口 IP（详情页按钮） */
+/** 检测单个环境的出口 IP（详情页按钮 / 新建环境后自动检测） */
 async function checkOneProxy(id, silent) {
   if (!silent) toast('正在检测出口 IP…');
   proxyStatus[id] = { mode: (profileList.find(p => p.id === id) || {}).proxy ? 'pool' : 'none', usable: null };
-  renderList();
+  scheduleRender();
   try {
     const r = await api.invoke('profiles:checkProxy', id);
     proxyStatus[id] = r;
-    renderList();
+    scheduleRender();
     const p = profileList.find(pp => pp.id === id);
     if (p) renderDetailProxy(p);
     if (!silent) {
@@ -1095,7 +1287,10 @@ async function handleAction(action, id) {
         }
       } else {
         toast('\u542f\u52a8\u5931\u8d25: ' + (r.error || ''), 'err');
-        if (r.needSubscription) {
+        if (r.needFallback) {
+          // 不静默切换：弹窗让用户确认是否降级 + 选择节点/代理
+          handleFallback(id, r, () => handleAction('launch', id));
+        } else if (r.needSubscription) {
           setTimeout(() => {
             if (confirm('该环境需要订阅节点才能分配独立海外 IP。\n\n现在去导入订阅吗？')) {
               $('#settings-modal').classList.remove('hidden');
@@ -1128,6 +1323,7 @@ async function handleAction(action, id) {
         showVerifyResult(r, r.profile || profile);
       } else {
         toast('\u5207\u6362\u5931\u8d25: ' + (r.error || ''), 'err');
+        if (r.needFallback) handleFallback(id, r, () => handleAction('switch', id));
       }
     } catch (e) { toast('\u5207\u6362\u5f02\u5e38: ' + e, 'err'); }
     launchBusy[id] = false;
@@ -1332,7 +1528,10 @@ async function doSetNode(id, nodeName) {
       toast('✓ 节点已切换：' + (r.egressIp || nodeName), 'ok');
       setTimeout(() => { const m = $('#node-modal'); if (m) m.classList.add('hidden'); }, 1200);
     } else {
-      if (resultEl) resultEl.innerHTML = '❌ ' + esc(r.error || '切换失败');
+      if (resultEl) resultEl.innerHTML = '❌ ' + esc(r.error || '切换失败') + (r.needFallback ? '<br><span style="font-size:11px;color:var(--text-dim);">该节点不可用，已保持原节点未自动切换。' + (appSettings.autoFallbackEnabled === true ? '请在弹窗中确认是否降级。' : '可在 设置 → 常规 开启「自动降级可用节点」，或手动选择其他节点。') + '</span>' : '');
+      if (r.needFallback && appSettings.autoFallbackEnabled === true) {
+        handleFallback(id, Object.assign({}, r, { kind: 'core' }), () => { const m = $('#node-modal'); if (m) m.classList.add('hidden'); });
+      }
     }
   } catch (e) {
     if (resultEl) resultEl.innerHTML = '❌ 异常：' + esc(String(e));
@@ -1377,6 +1576,137 @@ function showConfirm(title, message, callback) {
   $('#confirm-message').textContent = message;
   confirmCallback = callback;
   $('#confirm-modal').classList.remove('hidden');
+}
+
+// ---- 降级确认弹窗（v2.5.0：绝不静默切换；用户确认并可选节点）----
+function closeFallbackModal() {
+  $('#fallback-modal').classList.add('hidden');
+  fallbackCtx = null;
+}
+
+/**
+ * 代理/节点不可用时统一入口：
+ *   - 自动降级开关开启：探测候选并弹窗，用户选择 + 确认后才切换，然后重试原操作；
+ *   - 开关关闭（默认）：不自动切换，只告知失败并让用户手动选择节点/代理。
+ */
+async function handleFallback(profileId, result, retryFn) {
+  const r = result || {};
+  const profile = profileList.find(p => p.id === profileId);
+  const px = (profile && profile.proxy) || {};
+  const entry = (px.pool && px.pool[0]) || null;
+  let kind = r.kind || (r.mode === 'core' ? 'core' : '');
+  if (!kind) kind = (px.channel && px.channel.kind === 'core') || (entry && entry.source === 'subscription') ? 'core' : 'plain';
+  const autoOn = appSettings.autoFallbackEnabled === true;
+  const modal = $('#fallback-modal');
+  const title = $('#fallback-title');
+  const msg = $('#fallback-message');
+  const selWrap = $('#fallback-select-wrap');
+  const sel = $('#fallback-select');
+  const hint = $('#fallback-hint');
+  const resEl = $('#fallback-result');
+  const okBtn = $('#btn-fallback-ok');
+  const cancelBtn = $('#btn-fallback-cancel');
+  resEl.innerHTML = '';
+  selWrap.classList.add('hidden');
+  sel.innerHTML = '';
+  title.textContent = kind === 'core' ? '节点不可用' : '代理不可用';
+  msg.innerHTML = '<b>' + esc(r.failedNode || (r.activeProxy && r.activeProxy.node) || '当前选择的节点/代理') + '</b> 当前不可用。' +
+    (r.error ? '<br><span style="color:var(--danger);font-size:12px;">' + esc(r.error) + '</span>' : '');
+  okBtn.classList.remove('hidden');
+  okBtn.disabled = false;
+  modal.classList.remove('hidden');
+
+  if (!autoOn) {
+    // 开关关闭：不自动降级，不探测候选，仅提供手动入口
+    fallbackCtx = { mode: 'manual', profileId, kind };
+    okBtn.textContent = kind === 'core' ? '手动选择节点' : '去代理池选择';
+    cancelBtn.textContent = '取消';
+    hint.innerHTML = '「自动降级可用节点」当前为<b>关闭</b>状态（可在 设置 → 常规 中开启）。程序不会自动切换到其他节点/代理，也不会修改你已选好的配置。';
+    return;
+  }
+
+  // 开关开启：获取候选（带探活延迟），弹窗确认 + 由用户选择目标
+  let candidates = [];
+  hint.textContent = '正在探测可用候选节点…';
+  okBtn.disabled = true;
+  try {
+    const fr = await api.invoke('profiles:fallbackCandidates', profileId);
+    if (fr && fr.ok) { candidates = fr.candidates || []; if (fr.kind) kind = fr.kind; }
+  } catch (e) {}
+  if (!candidates.length && Array.isArray(r.candidates)) candidates = r.candidates.slice();
+  if (!candidates.length) {
+    fallbackCtx = { mode: 'manual', profileId, kind };
+    okBtn.disabled = false;
+    okBtn.textContent = kind === 'core' ? '手动选择节点' : '去代理池选择';
+    cancelBtn.textContent = '取消';
+    hint.textContent = '没有探测到可用的替代节点/代理。你可以手动选择其他节点，或稍后重试。';
+    return;
+  }
+  fallbackCtx = { mode: 'auto', profileId, kind, candidates, retry: retryFn };
+  okBtn.disabled = false;
+  okBtn.textContent = '确认降级并切换';
+  cancelBtn.textContent = '取消';
+  selWrap.classList.remove('hidden');
+  sel.innerHTML = candidates.map((c, i) => {
+    const lat = c.latency == null ? null : c.latency;
+    const latTxt = lat == null ? '' : (lat >= 0 ? '✓ ' + lat + 'ms · ' : '✗ 超时 · ');
+    if (kind === 'core') {
+      return '<option value="' + i + '">' + esc(latTxt + c.node + (c.region ? ' [' + regionLabel(c.region) + ']' : '') + (c.usedByOthers ? ' · 其他环境在用' : '')) + '</option>';
+    }
+    return '<option value="' + i + '">' + esc(latTxt + (c.name || (c.host + ':' + c.port)) + ' · ' + c.host + ':' + c.port + (c.region ? ' [' + regionLabel(c.region) + ']' : '') + (c.source === 'subscription' ? ' · 订阅' : ' · 免费')) + '</option>';
+  }).join('');
+  hint.innerHTML = '确认后将切换到你选择的' + (kind === 'core' ? '节点' : '代理') + '并立即重试。原配置会更新为你本次确认的选择，不存在静默切换。';
+}
+
+async function confirmFallback() {
+  if (!fallbackCtx) return;
+  const ctx = fallbackCtx;
+  const okBtn = $('#btn-fallback-ok');
+  const resEl = $('#fallback-result');
+  if (ctx.mode === 'manual') {
+    closeFallbackModal();
+    if (ctx.kind === 'core') {
+      openNodeModal(ctx.profileId);
+    } else {
+      $('#settings-modal').classList.remove('hidden');
+      const tab = document.querySelector('.settings-tab[data-tab="proxypool"]');
+      if (tab) tab.click();
+      if (typeof loadProxyPool === 'function') loadProxyPool();
+      toast('请在代理池中选择/更换代理后重新启动环境');
+    }
+    return;
+  }
+  const sel = $('#fallback-select');
+  const cand = ctx.candidates[sel.selectedIndex];
+  if (!cand) return;
+  okBtn.disabled = true; okBtn.textContent = '切换中…';
+  resEl.innerHTML = '<span style="color:var(--text-dim);">正在验证并切换，请稍候…</span>';
+  try {
+    const payload = ctx.kind === 'core' ? { kind: 'core', node: cand.node } : { kind: 'plain', host: cand.host, port: cand.port };
+    const r = await api.invoke('profiles:applyFallback', ctx.profileId, payload);
+    if (r && r.ok) {
+      if (r.profile) {
+        const idx = profileList.findIndex(x => x.id === ctx.profileId);
+        if (idx >= 0) profileList[idx] = r.profile;
+      }
+      proxyStatus[ctx.profileId] = {
+        mode: ctx.kind === 'core' ? 'core' : 'pool', usable: true,
+        egressIp: r.egressIp || '', node: r.node || '', region: r.region || '', detail: null
+      };
+      const retry = ctx.retry;
+      closeFallbackModal();
+      renderList();
+      if (selectedProfileId === ctx.profileId && r.profile) renderDetail(r.profile);
+      toast('✓ 已切换到 ' + (r.node || cand.node || cand.name || '') + (r.egressIp ? '，出口 IP ' + r.egressIp : ''), 'ok');
+      if (typeof retry === 'function') setTimeout(() => { retry(); }, 150);
+    } else {
+      resEl.innerHTML = '<span style="color:var(--danger);">✗ ' + esc((r && r.error) || '切换失败') + '</span>';
+      okBtn.disabled = false; okBtn.textContent = '确认降级并切换';
+    }
+  } catch (e) {
+    resEl.innerHTML = '<span style="color:var(--danger);">✗ 切换异常：' + esc(String(e)) + '</span>';
+    okBtn.disabled = false; okBtn.textContent = '确认降级并切换';
+  }
 }
 
 // ---- 核实弹窗 ----
@@ -1438,14 +1768,21 @@ function showFpCheckResult(r) {
 async function loadSettings() {
   try {
     const s = await api.invoke('settings:get');
+    appSettings = s || {};
     $('#set-theme').value = s.theme || 'auto';
     $('#set-language').value = s.defaultLanguage || 'auto';
     $('#set-timezone').value = s.defaultTimezone || 'auto';
     $('#set-proxy-mode').value = s.proxyMode || 'none';
     $('#set-net-test-host').value = s.netTestHost || 'example.com';
+    // 自动降级可用节点（默认关闭）
+    const afEl = $('#set-auto-fallback');
+    if (afEl) afEl.checked = s.autoFallbackEnabled === true;
     // 定时自动同步
     $('#set-auto-sync').checked = s.autoSyncEnabled !== false;
     $('#set-auto-sync-interval').value = String(parseInt(s.autoSyncInterval) || 30);
+    // 独立窗口模式
+    const amEl = $('#set-app-mode');
+    if (amEl) amEl.checked = s.appMode === true;
     // 显示/隐藏代理联动区
     updateProxyModeUI(s.proxyMode || 'none');
     // 加载手动代理
@@ -1489,6 +1826,19 @@ function initSettings() {
       toast('\u8bbe\u7f6e\u5df2\u4fdd\u5b58', 'ok');
     });
   });
+
+  // 自动降级可用节点开关（默认关闭；开启后降级仍需弹窗确认并可选节点）
+  const afEl = $('#set-auto-fallback');
+  if (afEl) {
+    afEl.addEventListener('change', async (e) => {
+      const s = await api.invoke('settings:get');
+      s.autoFallbackEnabled = e.target.checked === true;
+      appSettings = await api.invoke('settings:set', s);
+      toast(e.target.checked
+        ? '已开启自动降级：节点不可用时会弹窗确认并可选节点（不会静默切换）'
+        : '已关闭自动降级：节点不可用时不自动寻找替代，仅提示失败', 'ok');
+    });
+  }
 
   // 定时自动同步开关
   $('#set-auto-sync').addEventListener('change', async (e) => {
@@ -1648,7 +1998,7 @@ function initSettings() {
       const r = await api.invoke('proxypool:importContent', { content: text, url: $('#subscribe-url').value.trim() });
       if (r.ok) {
         $('#subscribe-result').innerHTML = '<div style="padding:12px; background:rgba(74,222,128,0.1); border-radius:8px;">' +
-          '✅ 导入成功：共 <b>' + (r.added || 0) + '</b> 条订阅节点' + (r.warning ? '<br><span style="color:var(--warning)">' + esc(r.warning) + '</span>' : '') + '</div>';
+          '✅ 导入成功：共 <b>' + (r.added || 0) + '</b> 条订阅代理' + (r.nodeEntries ? '（' + r.nodeEntries + ' 个节点全部入库）' : '') + (r.warning ? '<br><span style="color:var(--warning)">' + esc(r.warning) + '</span>' : '') + '</div>';
         toast('订阅导入完成，新增 ' + (r.added || 0) + ' 条节点', 'ok');
         $('#subscribe-content').value = '';
         loadProxyPool();
@@ -1675,6 +2025,7 @@ function initSettings() {
         subscribeParsed = r;
         let html = '<div style="padding:12px; background:rgba(74,222,128,0.1); border-radius:8px; margin-bottom:8px;">' +
           '✅ 解析成功：共 <b>' + r.totalNodes + '</b> 个节点（明文 ' + r.plainCount + ' + 加密 ' + r.encryptedCount + '）' +
+          '<div style="font-size:11px; color:var(--text-dim); margin-top:4px;">点击「导入」会将全部 ' + r.totalNodes + ' 个节点逐个写入代理池，可在新建环境/选节点时直接指定。</div>' +
           '</div>';
         if (r.encryptedCount > 0) {
           html += '<div style="padding:8px 12px; background:rgba(74,124,255,0.1); border-radius:8px; margin-bottom:8px;">🔒 含加密协议节点，将启用<b>内置代理内核</b>自动中转（无需 Clash Verge）</div>';
@@ -1708,9 +2059,10 @@ function initSettings() {
     try {
       const r = await api.invoke('proxypool:importSubscription', { url });
       if (r.ok) {
-        toast('订阅导入完成，新增 ' + r.added + ' 条「订阅」代理', 'ok');
+        const nodeTxt = r.nodeEntries ? ('（' + r.nodeEntries + ' 个节点已全部入库）') : '';
+        toast('订阅导入完成，新增 ' + r.added + ' 条「订阅」代理' + nodeTxt, 'ok');
         $('#subscribe-result').innerHTML += '<div style="margin-top:8px; padding:12px; background:rgba(74,222,128,0.1); border-radius:8px;">' +
-          '✅ 已导入 <b>' + r.added + '</b> 条订阅代理。' + esc(r.warning || '') + '</div>';
+          '✅ 已导入 <b>' + r.added + '</b> 条订阅代理' + esc(nodeTxt) + '。' + esc(r.warning || '') + '</div>';
         $('#subscribe-modal').classList.add('hidden');
         loadProxyPool();
         refreshCoreStatus();
@@ -1841,8 +2193,12 @@ function initSettings() {
     });
   });
 
-  // 代理池搜索/筛选
-  $('#pool-search').addEventListener('input', () => loadProxyPool());
+  // 代理池搜索/筛选（搜索防抖 200ms）
+  let poolSearchTimer = null;
+  $('#pool-search').addEventListener('input', () => {
+    clearTimeout(poolSearchTimer);
+    poolSearchTimer = setTimeout(() => loadProxyPool(), 200);
+  });
   $('#pool-filter-source').addEventListener('change', () => loadProxyPool());
   $('#pool-filter-region').addEventListener('change', () => loadProxyPool());
   $('#pool-filter-status').addEventListener('change', () => loadProxyPool());

@@ -1,5 +1,54 @@
 # PROJECT_CHANGELOG — 变更日志
 
+## v2.5.0（2026-12-23 九项用户反馈专项修复：订阅逐节点导入 / 禁止静默降级 / 浏览器隔离加固 / 连通性检测 / 图标与快捷导航 / 新建自动检测 / 性能 / 检测页重构 / 自动更新）
+
+### 1. 订阅导入：识别全部节点，导入后只剩一小部分
+- **根因**：`installSubscriptionText` 把加密节点折叠成「订阅-自动选择 + 每地区一条」，N 个节点只产生几条代理池条目；且新建环境只传地区不传具体节点。
+- **修复**：每个解析节点逐条写入代理池（`source=subscription`、`host=127.0.0.1`、`node=<节点名>`、`region`），保留自动选择与地区聚合；重复导入按节点名更新并清理已下线节点；修复 base64 换行订阅与块状 Clash YAML 解析（节点名含逗号也可解析）；`prepareProxy`/新建向导传递并持久化 `node`，`setNode`/换 IP 同步更新锁定节点。
+
+### 2. 新建环境后 IP 自动降级；6. 新建后自动检测 IP
+- **根因**：`channels.ensureChannel` 在节点出口取证失败时自动切到探活通过的节点；`checkProxy`/`checkProxyForUi` 调 `ensureChannel` 并调用 `rescuePlainProxy` 静默换代理；`preparePlainProxy` 指定代理失效时自动救援；启动时 `loadProfiles({autoCheck:true})` 触发上述逻辑。
+- **修复**：
+  - `ensureChannel` 不再自动切换：失败返回 `needFallback + failedNode + candidates`；指定节点不存在/不可达/直连型都只报错不改配置。
+  - `checkProxy` 改为只读检测（`inspectProfileProxy`）；移除 `rescuePlainProxy`；`preparePlainProxy` 指定代理失败只返回候选，不救援。
+  - 新增 IPC：`profiles:fallbackCandidates`（候选节点探活/候选代理 TCP 排序）、`profiles:applyFallback`（用户确认后应用）。
+  - 新增设置 `autoFallbackEnabled`（默认关闭）+ UI 开关；开启后失败弹窗列出候选，用户选择并确认才切换；关闭时仅提示失败并提供手动选择入口。
+  - 新建环境后自动调用 `checkOneProxy` 检测 IP，失败按上述弹窗流程处理。
+
+### 3. 启动的浏览器像原生浏览器、代理未生效；独立窗口/全局代理无说明
+- **根因**：Chrome 若存在占用同一 `user-data-dir` 的残留进程，新启动的 `chrome.exe` 会把命令行交给旧进程（旧进程无新代理参数）；启动前未强制校验 `--proxy-server`；两项设置仅有名称无说明。
+- **修复**：`ChromeLauncher` 启动前检测 `DevToolsActivePort` 是否仍存活，存活则按命令行精确清理残留 Chrome；`launch` 内若已启用代理却生成不出 `--proxy-server` 直接拒绝启动；日志记录 `proxyArg/userDataDir`；独立窗口模式、全局代理均加 `?` 悬浮说明（作用、何时需要打开、影响范围）。说明：本应用架构是驱动真实 Chrome + 独立配置目录 + CDP 注入，任务栏显示 Chrome 图标属正常现象，但数据目录与代理完全独立于日常 Chrome。
+
+### 4. 检测页连通性误报不可达
+- **根因**：检测页一次性并发 14+ 请求、7s 超时、无重试，`httpbin.org` 等慢服务拖累；浏览器侧 fetch 受并发/缓存/ORB 影响。
+- **修复**：面板服务新增 `/probe`（经环境代理端口 CONNECT+TLS+GET，任意 HTTP 状态即视为可达）与 `/egress`；检测页改为**服务端通道探测优先、浏览器 fetch 复核**，并发 6、超时 6s；出口 IP 多 CORS 服务竞速 + `/egress` 兜底；归属地多源降级。
+
+### 5. 站点图标 + 两个快捷导航
+- 11 个站点与快捷导航全部加真实 favicon（`<img>` → Google s2 favicon → 字母徽标三级降级）；新增「超划算光语api大模型中转站」`https://api.gyapi.xyz`、「VPN机场2元包月100G」`https://xn--9kqz23b19z.com/#/register?code=rvXuDJ94`，独立快捷导航卡、不计入海外站点判定。
+
+### 7. 应用响应速度优化
+- 默认开启硬件加速（旧版无条件禁用导致软件渲染卡顿）；GPU 连续崩溃 2 次自动记录 `disableGpu` 下次降级；
+- `app.whenReady` 不再等待内核恢复/地区补全/定时器：窗口先显示，重型初始化放 `initBackground`；
+- `readSystemProxy` 改 `reg.exe` + 5s 缓存（不再每次同步 PowerShell）；`coreStatus` 出口 IP 缓存 60s；
+- UI：列表重绘合并到 `requestAnimationFrame`，搜索/代理池筛选防抖，启动自动检测延后 900ms。
+
+### 8. 启动与检测页提速 + 检测页美化
+- 启动链路：共享本机 IP 缓存（10 分钟 + 并发去重）；出口取证/指纹校验/外网探测并行；页面内 `fetch` 取证（`getEgressIpFast`/`checkExternalFast`）替代整页来回导航；检测页在指纹注入前只渲染占位（`__mirageFpApplied` 检测），不加载外部图标，reload 注入更快；修复 `navigateTo` 冗余 `Page.enable` 与 `rAF` 后台暂停导致检测不启动的问题。
+- 检测页重构：渐变头部 + 响应式卡片网格 + 深色模式 + 骨架屏 + 状态动效，保留全部原有卡片/功能/参数。
+
+### 9. 版本号与自动更新
+- 新增 `src/controller/updater.js`：语义化版本比较、Release + main 分支双源检查、安装包附件选择、多镜像下载（进度）、PowerShell 解压、源码覆盖（排除数据/依赖）、静默安装脚本、便携版替换脚本；
+- 标题栏版本徽章：当前版本；发现新版本变红并显示 `v当前 → v最新`；点击弹窗确认更新 → 下载（安装版 Setup / 便携版 Portable / 源码 zip）→ 提示重启 → 确认后自动应用并重启；
+- 新增 IPC：`app:version`、`app:checkUpdate`、`app:downloadUpdate`、`app:restartUpdate` + 进度事件 `app:updateProgress`。
+
+### 验证
+- `npm test` 89/89（新增 updater 31、fallback 5、订阅解析 2）
+- Electron 端到端 30/30（隔离数据目录）：版本徽章/更新弹窗、开关默认关闭/保存、悬浮说明、8 节点订阅全部入库、只读检测不切换、降级弹窗（开/关两种形态）、`/probe` 与 `/egress`、真实 Chrome 启动 + 指纹校验 + 检测页快捷导航/图标/卡片/IP 填充
+- 安装版（win-unpacked）验证 `isPackaged=true` + 检查更新 + 下载 21MB Setup 安装包成功
+- 构建：`dist/浏览器环境指纹插件-安装包-2.5.0.exe`、`dist/浏览器环境指纹插件-便携版-2.5.0.exe`
+
+---
+
 ## v2.4.6（2026-12-08 用户反馈四项修复：出口 IP 泄漏 / 代理列表可观测性 / DeepSeek 入口 / 检测页稳定）
 
 ### 一、选了代理，出口 IP 仍是真实 IP（隐私级）

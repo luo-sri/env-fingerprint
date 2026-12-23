@@ -117,6 +117,7 @@ class CdpClient {
 
     await this._send(conn, 'Page.enable');
     await this._send(conn, 'Network.enable');
+    await this._send(conn, 'Runtime.enable').catch(() => {});
 
     const fp = profile.fingerprint;
     await this._send(conn, 'Network.setUserAgentOverride', {
@@ -142,10 +143,13 @@ class CdpClient {
     // 代理认证：在此 target WS 上启用 Fetch 域（Fetch 只能在 target-level WS 上工作）
     this._setupProxyAuthOnTarget(conn, profile);
 
-    // 对已加载的页面执行 reload，让指纹脚本立即生效
+    // 对已加载的页面执行 reload，让指纹脚本立即生效。
+    // 不在这里阻塞等待 reload 完成（Chrome 的加载事件在受限网络下可能被外部资源拖慢）；
+    // 后续 verifyFingerprint / getEgressIpFast 自带重试，页面就绪后自然读到注入结果。
     try {
       const url = target.url || '';
-      if (url && !url.startsWith('devtools://')) {
+      // 本地占位页 /blank 马上会被导航到检测页，无需 reload（还能避免与后续导航抢跑）
+      if (url && !url.startsWith('devtools://') && /^https?:/i.test(url)) {
         await this._send(conn, 'Page.reload', {});
         this.logger.info('页面已刷新以注入指纹', { target: (target.id || '').slice(0, 12), url: url.slice(0, 80) });
       }
@@ -156,6 +160,42 @@ class CdpClient {
     this.logger.info('指纹注入完成', { target: (target.id || '').slice(0, 12) });
     // 不关闭 WS！保持会话存活，脚本注册才有效
     return conn;
+  }
+
+  /** 等待某个 CDP 事件（用于 reload 完成信号） */
+  _waitEvent(conn, method, timeoutMs) {
+    return new Promise((resolve) => {
+      if (!conn.eventListeners) conn.eventListeners = new Map();
+      const key = method + ':' + Math.random().toString(36).slice(2);
+      const timer = setTimeout(() => { conn.eventListeners.delete(key); resolve(null); }, timeoutMs || 3000);
+      conn.eventListeners.set(key, (params) => {
+        clearTimeout(timer);
+        conn.eventListeners.delete(key);
+        resolve(params || {});
+      });
+    });
+  }
+
+  /** 等待页面 reload 完成且指纹脚本已挂载（本地页通常 <150ms） */
+  async _waitInjectionReady(conn, timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 3000);
+    while (Date.now() < deadline) {
+      try {
+        const r = await this._send(conn, 'Runtime.evaluate', {
+          expression: 'JSON.stringify({ready:document.readyState,fp:!!window.__mirageFpApplied,href:location.href})',
+          returnByValue: true
+        });
+        const raw = r && r.result && r.result.value;
+        if (raw) {
+          const s = JSON.parse(raw);
+          // 不要求 readyState === 'complete'：检测页会加载站点 favicon 等外部图片，
+          // 直连受限网络时 load 事件可能被拖很久；指纹脚本在 document_start 就已执行。
+          if (s.fp || !/^https?:/i.test(s.href || '')) return s;
+        }
+      } catch (e) {}
+      await new Promise(r => setTimeout(r, 80));
+    }
+    return null;
   }
 
   /** 在 target-level WS 上设置代理认证 */
@@ -236,7 +276,7 @@ class CdpClient {
     // 等待页面 reload 完成（addScriptToEvaluateOnNewDocument 只在**新文档**上生效）。
     // v2.4.4：调用方若已经通过导航（例如出口 IP 取证）让页面重新加载过，可传
     //   opts.skipWait 跳过长等待 —— 每次启动/换 IP 能省下约 1.7s。
-    const wait = (opts && opts.skipWait) ? 300 : 2000;
+    const wait = (opts && opts.skipWait) ? 30 : 2000;
     await new Promise(r => setTimeout(r, wait));
 
     const targets = await new Promise((resolve, reject) => {
@@ -282,29 +322,40 @@ class CdpClient {
     await _send('Runtime.enable');
     // P7：补全指纹校验维度（原版仅 platform/hw/tz/fp 标记，遗漏 screen/dpr/deviceMemory/webdriver/language/webgl）
     // v2.2.5：新增 Canvas 指纹读取，供"指纹检测中心"展示不同身份的指纹哈希差异
-    const result = await _send('Runtime.evaluate', {
-      expression: 'JSON.stringify((function(){' +
-        'var glInfo={v:"",r:""};' +
-        'try{var c=document.createElement("canvas");var gl=c.getContext("webgl");' +
-        'if(gl){var ext=gl.getExtension("WEBGL_debug_renderer_info");' +
-        'if(ext){glInfo.v=String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL));glInfo.r=String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL));}}}' +
-        'catch(e){}' +
-        'var canvasFp="";' +
-        'try{var cv=document.createElement("canvas");cv.width=240;cv.height=40;' +
-        'var ctx=cv.getContext("2d");ctx.textBaseline="top";ctx.font="14px Arial";' +
-        'ctx.fillStyle="#f60";ctx.fillRect(0,0,240,40);ctx.fillStyle="#069";' +
-        'ctx.fillText("BrowserFP<canvas> test 123",4,18);canvasFp=cv.toDataURL().slice(-60);}catch(e){}' +
-        'return{ua:navigator.userAgent,platform:navigator.platform,hw:navigator.hardwareConcurrency,' +
-        'dm:navigator.deviceMemory,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,' +
-        'lang:navigator.language,wd:navigator.webdriver,' +
-        'sw:screen.width,sh:screen.height,dpr:window.devicePixelRatio,' +
-        'fp:!!window.__mirageFpApplied,glv:glInfo.v,glr:glInfo.r,canvasFp:canvasFp};' +
-        '})())',
-      returnByValue: true
-    });
+    const expr = 'JSON.stringify((function(){' +
+      'var glInfo={v:"",r:""};' +
+      'try{var c=document.createElement("canvas");var gl=c.getContext("webgl");' +
+      'if(gl){var ext=gl.getExtension("WEBGL_debug_renderer_info");' +
+      'if(ext){glInfo.v=String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL));glInfo.r=String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL));}}}' +
+      'catch(e){}' +
+      'var canvasFp="";' +
+      'try{var cv=document.createElement("canvas");cv.width=240;cv.height=40;' +
+      'var ctx=cv.getContext("2d");ctx.textBaseline="top";ctx.font="14px Arial";' +
+      'ctx.fillStyle="#f60";ctx.fillRect(0,0,240,40);ctx.fillStyle="#069";' +
+      'ctx.fillText("BrowserFP<canvas> test 123",4,18);canvasFp=cv.toDataURL().slice(-60);}catch(e){}' +
+      'return{ua:navigator.userAgent,platform:navigator.platform,hw:navigator.hardwareConcurrency,' +
+      'dm:navigator.deviceMemory,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,' +
+      'lang:navigator.language,wd:navigator.webdriver,' +
+      'sw:screen.width,sh:screen.height,dpr:window.devicePixelRatio,' +
+      'fp:!!window.__mirageFpApplied,glv:glInfo.v,glr:glInfo.r,canvasFp:canvasFp};' +
+      '})())';
+    // v2.5.0：reload 是异步的，页面可能还在加载 → 轮询重试直到指纹脚本挂载（最多 ~1.5s），
+    // 不再依赖调用方固定等待，也不会因为抢在 reload 前校验而误报"指纹未生效"。
+    let nav = null;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      try {
+        const result = await _send('Runtime.evaluate', { expression: expr, returnByValue: true });
+        const raw = result && result.result && result.result.value;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed.fp === true || attempt === 11) { nav = parsed; break; }
+        }
+      } catch (e) { /* 页面正在导航，稍后重试 */ }
+      await new Promise(r => setTimeout(r, 120));
+    }
     ws.close();
+    if (!nav) return { matched: false, error: '指纹脚本未生效（页面未完成加载）' };
 
-    const nav = JSON.parse(result.result.value);
     const fp = profile.fingerprint;
     // P7：全维度比对
     const checks = {
@@ -342,7 +393,7 @@ class CdpClient {
   }
 
   _createConn(ws, label) {
-    const conn = { ws, label, msgId: 0, pending: new Map() };
+    const conn = { ws, label, msgId: 0, pending: new Map(), eventListeners: new Map() };
     ws.on('message', (data) => {
       try {
         const msg = JSON.parse(data.toString());
@@ -352,6 +403,10 @@ class CdpClient {
           clearTimeout(p.timeout);
           if (msg.error) p.reject(new Error(JSON.stringify(msg.error)));
           else p.resolve(msg.result);
+        } else if (msg.method && conn.eventListeners && conn.eventListeners.size) {
+          for (const [k, fn] of [...conn.eventListeners.entries()]) {
+            if (k.startsWith(msg.method + ':')) { try { fn(msg.params); } catch (e) {} }
+          }
         }
       } catch (e) {}
     });
@@ -407,9 +462,8 @@ class CdpClient {
     if (!ws) return { ok: false, detail: '无法连接页面 WS' };
     const conn = this._createConn(ws, 'net-check');
     try {
-      await this._send(conn, 'Runtime.enable');
-      await this._send(conn, 'Page.enable');
-      // 导航到测试目标（默认 example.com — IANA 保留域名，全球可达，判断代理能否转发 HTTPS）
+      await this._send(conn, 'Runtime.enable').catch(() => {});
+      // 导航到测试目标（Page.navigate 不需要 Page.enable）
       await this._send(conn, 'Page.navigate', { url }).catch(() => {});
       // 等待加载完成（正常 1-3 秒；8 秒未完成即判定失败）
       let failCount = 0;
@@ -443,12 +497,15 @@ class CdpClient {
    * @param {string} url 目标 URL
    */
   async navigateTo(port, url) {
+    const t0 = Date.now();
     try {
       const ws = await this._connectPageWs(port);
+      const t1 = Date.now();
       if (!ws) return false;
       const conn = this._createConn(ws, 'nav-to');
       try {
-        await this._send(conn, 'Page.enable');
+        // 不需要 Page.enable：Page.navigate 可直接调用（旧实现在第二个 WS 上 Page.enable
+        // 会等 2-3s，是"启动慢"的隐形大头）
         await this._send(conn, 'Page.navigate', { url }).catch(() => {});
         return true;
       } finally {
@@ -480,7 +537,6 @@ class CdpClient {
     const conn = this._createConn(ws, 'egress-check');
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     try {
-      await this._send(conn, 'Page.enable').catch(() => {});
       await this._send(conn, 'Runtime.enable').catch(() => {});
       for (const url of urls) {
         if (Date.now() >= deadline) break;
@@ -499,6 +555,69 @@ class CdpClient {
     } finally {
       try { ws.close(); } catch (e) {}
     }
+  }
+
+  /**
+   * 在页面上下文执行一段 JS（不导航，保持当前检测页不丢失）
+   * @returns {Promise<any>} 返回值，失败返回 null
+   */
+  async _evalOnPage(port, expression, opts) {
+    const o = opts || {};
+    const ws = await this._connectPageWs(port);
+    if (!ws) return null;
+    const conn = this._createConn(ws, 'page-eval');
+    try {
+      await this._send(conn, 'Runtime.enable').catch(() => {});
+      const r = await this._send(conn, 'Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        awaitPromise: !!o.awaitPromise
+      });
+      return r && r.result ? r.result.value : null;
+    } catch (e) {
+      return null;
+    } finally {
+      try { ws.close(); } catch (e) {}
+    }
+  }
+
+  /**
+   * 快速出口 IP 取证（v2.5.0）：在页面内 fetch 支持 CORS 的 IP 回显服务。
+   * 旧实现每次取证都要把检测页整页导航到 ident.me，再导航回检测页（两次整页加载，慢 2-4s）。
+   * 这里从本地检测页直接 fetch（Chrome 完整网络栈 + --proxy-server，结论同样可信），
+   * 失败时调用方再回退到旧的整页导航方案。
+   */
+  async getEgressIpFast(port, timeoutMs) {
+    const budget = Math.max(2500, Math.min(8000, timeoutMs || 6000));
+    const per = Math.max(1500, budget - 900);
+    const expr = '(async function(){' +
+      'var urls=["https://v4.ident.me/","https://ipv4.icanhazip.com/","https://api.ip.sb/ip"];' +
+      'function one(u){return new Promise(function(res,rej){var t=setTimeout(function(){rej(new Error("timeout"))},' + per + ');' +
+      'fetch(u,{cache:"no-store"}).then(function(r){return r.text()}).then(function(txt){clearTimeout(t);res(txt)}).catch(function(e){clearTimeout(t);rej(e)})})}' +
+      'try{return await Promise.any(urls.map(one));}catch(e){return "";}' +
+      '})()';
+    let txt = await this._evalOnPage(port, expr, { awaitPromise: true });
+    // 页面可能刚 reload 还在切换文档：多试两次（每次 ~150ms），避免误判空 IP
+    for (let i = 0; i < 2 && !/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(String(txt || '')); i++) {
+      await new Promise(r => setTimeout(r, 150));
+      txt = await this._evalOnPage(port, expr, { awaitPromise: true });
+    }
+    const m = String(txt || '').match(/(\d{1,3}\.){3}\d{1,3}/);
+    return m ? m[0] : '';
+  }
+
+  /**
+   * 快速外网可达性检测（v2.5.0）：页面内 no-cors fetch，不导航。
+   * 任一 HTTP 响应（含 204/403）都说明 DNS+TCP+TLS 走通。
+   */
+  async checkExternalFast(port, url, timeoutMs) {
+    const target = url || 'https://www.google.com/generate_204';
+    const budget = Math.max(2000, Math.min(8000, timeoutMs || 5000));
+    const expr = '(async function(){var t0=Date.now();var c=new AbortController();var timer=setTimeout(function(){c.abort()},' + budget + ');' +
+      'try{await fetch(' + JSON.stringify(target) + ',{mode:"no-cors",cache:"no-store",signal:c.signal});clearTimeout(timer);return JSON.stringify({ok:true,ms:Date.now()-t0});}' +
+      'catch(e){clearTimeout(timer);return JSON.stringify({ok:false,ms:Date.now()-t0,error:String(e)});}})()';
+    const v = await this._evalOnPage(port, expr, { awaitPromise: true });
+    try { return JSON.parse(v); } catch (e) { return { ok: false, detail: '检测异常' }; }
   }
 
   /** 连接到第一个 page target（网络检测用） */

@@ -18,7 +18,7 @@ const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const { CHANNEL_PORT_MIN, CHANNEL_PORT_MAX } = require('./proxy-core');
-const { directEgressIp } = require('./egress');
+const { localPublicIp } = require('./egress');
 
 // 订阅里常见的"伪节点"（流量提示、到期提示、官网地址），不能用于代理
 const PSEUDO_NODE_RE = /剩余流量|距离下次|套餐到期|到期时间|重置|官网|订阅|流量|过期|expire|traffic/i;
@@ -131,18 +131,42 @@ class ProxyChannelManager {
   }
 
   /**
-   * 本机真实出口 IP（10 分钟内缓存，失败重试一次）。
-   * 用途：识别"节点出口 == 本机 IP"的直连型节点——这类节点看起来连通、实际等于没走代理，
-   *      是用户反馈"选了代理但出口还是真实 IP"的根因之一。
+   * 本机真实出口 IP（与主进程共享 10 分钟缓存 + 并发去重）。
+   * 用途：识别"节点出口 == 本机 IP"的直连型节点——这类节点看起来连通、实际等于没走代理。
    */
   async localEgressIp() {
-    const now = Date.now();
-    if (this._localIpAt && now - this._localIpAt < 10 * 60 * 1000) return this._localIp || '';
-    let ip = '';
-    try { ip = await directEgressIp({ timeout: 5000 }); } catch (e) { ip = ''; }
-    if (!ip) { try { ip = await directEgressIp({ timeout: 5000 }); } catch (e) {} }
-    if (ip) { this._localIp = ip; this._localIpAt = now; }
-    return ip || '';
+    try { return await localPublicIp({ timeout: 5000 }); } catch (e) { return ''; }
+  }
+
+  /**
+   * 为失败节点列出可降级候选（用户确认后才允许切换，绝不自动切）。
+   * 排序：同地区优先 → 占用少优先 → 内核探活通过的按延迟升序；最多返回 12 个。
+   */
+  async fallbackCandidates(profile, failedNode, opts) {
+    const o = opts || {};
+    const failed = failedNode || '';
+    const all = this.nodes().filter(n => n !== failed);
+    const region = o.region || (failed ? this.nodeRegion(failed) : '') || '';
+    const usage = this.nodeUsage();
+    const sortByUse = (arr) => arr.slice().sort((a, b) => (usage[a] || 0) - (usage[b] || 0) || Math.random() - 0.5);
+    const same = region ? sortByUse(all.filter(n => this.nodeRegion(n) === region)) : [];
+    const rest = sortByUse(all.filter(n => !same.includes(n)));
+    const probeList = same.concat(rest).slice(0, 16);
+    if (!probeList.length) return [];
+    // probe:false 用于"检测失败时快速返回候选"，不在这里等 2s 探活；UI 弹窗时再探测带延迟的列表
+    if (o.probe === false) {
+      return probeList.slice(0, 12).map(n => ({ node: n, region: this.nodeRegion(n), latency: -1, usedByOthers: usage[n] || 0 }));
+    }
+    let probed = [];
+    try { probed = await this.proxyCore.probeNodes(probeList, 2000, 8); } catch (e) { /* 探活失败也返回列表 */ }
+    const delayMap = new Map(probed.map(x => [x.name, x.delay]));
+    const ordered = probed.map(x => x.name).concat(probeList.filter(n => !delayMap.has(n)));
+    return ordered.slice(0, 12).map(n => ({
+      node: n,
+      region: this.nodeRegion(n),
+      latency: delayMap.has(n) ? delayMap.get(n) : -1,
+      usedByOthers: usage[n] || 0
+    }));
   }
 
   /** 分配一个专属端口（同环境复用，其他环境不重复） */  async allocatePort(profile, preferred) {
@@ -221,14 +245,23 @@ class ProxyChannelManager {
     const coreRes = await this.ensureCoreWithChannels();
     if (!coreRes.ok) return { ok: false, error: coreRes.error };
 
-    // 3) 节点：指定 > 已有 > 自动挑（挑的时候内核对节点清单已就绪）
-    //    v2.4.4：带上"地区偏好"。用户新建/编辑环境时选的是「订阅-美国」，
-    //    旧实现完全不看地区，随机挑一个节点 → 卡片上变成别的国家，用户以为配置被改。
+    // 3) 节点：用户明确指定的 > 已有节点 > 自动挑（挑的时候内核对节点清单已就绪）
+    //    关键（v2.5.0）：**绝不静默换节点**。
+    //    旧实现节点出口取证失败时会自己切到下一个"探活通过"的节点，
+    //    用户明明选的是可用节点，却被悄悄降级成别的 IP（且界面看不出来）。
+    //    现在：节点不可用时只返回 needFallback + 候选列表，由 UI 弹窗让用户确认并选择。
     const wantRegion = o.region || '';
     const allNodes = this.nodes();
-    let node = o.node || (o.forceSwitch ? '' : ch.node) || '';
-    // 已有节点与用户地区偏好不一致 → 重新在目标地区里挑
-    if (node && wantRegion && this.nodeRegion(node) !== wantRegion) node = '';
+    const explicitNode = o.node || '';
+    let node = explicitNode || (o.forceSwitch ? '' : ch.node) || '';
+    if (explicitNode && !allNodes.includes(explicitNode)) {
+      const candidates = await this.fallbackCandidates(profile, explicitNode, { region: wantRegion, probe: false });
+      return {
+        ok: false, port: ch.port, node: explicitNode, region: this.nodeRegion(explicitNode),
+        failedNode: explicitNode, needFallback: true, candidates,
+        error: '订阅中找不到节点「' + explicitNode + '」（订阅可能已更新）。请重新选择节点。'
+      };
+    }
     if (!node || !allNodes.includes(node)) {
       node = this.pickNode(profile, { exclude: o.exclude, region: wantRegion });
     }
@@ -248,15 +281,16 @@ class ProxyChannelManager {
     }
 
     // 5) 出口 IP 取证（关键：这是"代理是否生效"的唯一证据）
-    //    v2.4.6 增加一层判定：节点出口 == 本机真实 IP 时，说明该节点其实是直连/回国中转，
-    //    用它等于把真实 IP 暴露出去（用户反馈"选了代理，IP 网站仍显示真实 IP"的根因之一）。
-    const originalNode = ch.node;
+    //    v2.4.6：节点出口 == 本机真实 IP → 直连/回国中转节点，拒绝使用。
+    //    v2.5.0：本机 IP 查询与出口取证**并行**，减少启动等待。
     let switchedFrom = '';
     let directHit = false;
-    const localIp = await this.localEgressIp();
+    const [localIp, rawIp] = await Promise.all([
+      this.localEgressIp(),
+      this.proxyCore.egressIpViaPort(ch.port, 6000)
+    ]);
     const isDirectNode = (ip) => !!(ip && localIp && ip === localIp);
-    // 正常节点 1~2s 就能返回，给 6s 足够；旧值 12s × 3 次串行是启动慢的主因
-    let egressIp = await this.proxyCore.egressIpViaPort(ch.port, 6000);
+    let egressIp = rawIp || '';
     if (isDirectNode(egressIp)) {
       directHit = true;
       this.logger.warn('节点出口等于本机真实 IP，判定为直连型节点并拒绝使用', {
@@ -264,53 +298,21 @@ class ProxyChannelManager {
       });
       egressIp = '';
     }
-    if (!egressIp && allNodes.length > 1) {
-      // v2.4.4 提速：先用内核 delay 接口**并行**探活（每个 2s，8 并发），
-      // 立刻知道哪些节点是活的，再切过去做一次真实取证。
-      // 旧实现"切一个 → 取证 12s → 失败再切"，3 个候选最坏 36s；现在最坏约 2s + 6s。
-      const ex = [node];
-      const cand = [];
-      for (let i = 0; i < Math.min(8, allNodes.length - 1); i++) {
-        const n = this.pickNode(profile, { exclude: ex, region: wantRegion });
-        if (!n || ex.includes(n)) break;
-        ex.push(n);
-        cand.push(n);
-      }
-      let alive = [];
-      try { alive = await this.proxyCore.probeNodes(cand, 2000, 8); } catch (e) { /* 探活失败则按顺序试 */ }
-      const ordered = (alive.length ? alive.map(x => x.name) : cand).slice(0, 2);
-      this.logger.warn('环境通道节点不可达，转用探活通过的节点', {
-        profileId: profile.id, dead: node, candidates: cand.length, alive: alive.length, willTry: ordered.length
-      });
-      for (const next of ordered) {
-        try { await this.proxyCore.switchEnvNode(key, next); } catch (e) { continue; }
-        ch.node = next;
-        ch.region = this.nodeRegion(next);
-        this.profiles._save();
-        const ip = await this.proxyCore.egressIpViaPort(ch.port, 6000);
-        if (isDirectNode(ip)) { directHit = true; continue; }  // 换到的还是直连型，继续换
-        egressIp = ip;
-        if (egressIp) { switchedFrom = originalNode; break; }
-      }
-    }
     if (!egressIp) {
-      // 全部候选都不通 → 把记录回退到原节点，避免环境被"钉死"在一个已失效节点上
-      // （否则用户下次启动会莫名走一个死节点，看起来像"代理又不生效了"）
-      if (originalNode && ch.node !== originalNode && this.nodes().includes(originalNode)) {
-        try { await this.proxyCore.switchEnvNode(key, originalNode); } catch (e) {}
-        ch.node = originalNode;
-        ch.region = this.nodeRegion(originalNode);
-        this.profiles._save();
-      }
+      // 不自动切换：只把候选节点返回给 UI（这里不探活，保证失败判定快；弹窗时再探测延迟）
+      const candidates = await this.fallbackCandidates(profile, node, { region: wantRegion || ch.region, probe: false });
       return {
         ok: false,
         port: ch.port,
         node: ch.node,
         region: ch.region,
+        failedNode: ch.node,
+        needFallback: true,
+        candidates,
         directRejected: directHit,
         error: directHit
           ? '节点「' + ch.node + '」的出口 IP 与你本机真实 IP 相同（' + (localIp || '已识别') + '），说明它其实是直连或回国中转节点，已拒绝使用以避免真实 IP 泄漏。请换一个真正出海的节点。'
-          : '订阅节点「' + ch.node + '」无法连通（出口 IP 查询失败）。请在环境里点「换 IP」切换其他节点，或重新导入订阅。'
+          : '订阅节点「' + ch.node + '」无法连通（出口 IP 查询失败）。请更换其他节点，或重新导入订阅。'
       };
     }
     this.logger.info('环境通道就绪', { profileId: profile.id, port: ch.port, node: ch.node, region: ch.region, egressIp, switchedFrom });
@@ -335,7 +337,10 @@ class ProxyChannelManager {
     if (!res.ok) return { ok: false, error: res.error };
 
     const current = ch.node;
-    const beforeIp = await this.proxyCore.egressIpViaPort(ch.port, 8000);
+    const [beforeIp, localIp] = await Promise.all([
+      this.proxyCore.egressIpViaPort(ch.port, 8000),
+      this.localEgressIp()
+    ]);
     const total = this.nodes().length;
     if (total <= 1) {
       return { ok: false, error: '订阅中只有 ' + total + ' 个节点，无法换 IP（请在「IP 代理池 → 导入订阅」导入节点更多的订阅）' };
@@ -346,7 +351,8 @@ class ProxyChannelManager {
     const pool = [];
     const ex = [current];
     for (let i = 0; i < Math.min(6, total - 1); i++) {
-      const n = this.pickNode(profile, { exclude: ex });
+      // 优先同地区换节点（时区/地区保持一致）；同地区没有更多节点时 pickNode 会自动放宽到全部
+      const n = this.pickNode(profile, { exclude: ex, region: ch.region || '' });
       if (!n || ex.includes(n)) break;
       ex.push(n);
       pool.push(n);
@@ -382,6 +388,11 @@ class ProxyChannelManager {
       if (beforeIp && ip === beforeIp) {
         lastErr = '节点「' + next + '」的出口 IP 与原节点相同（' + ip + '）';
         this.logger.warn('换 IP 候选节点出口 IP 未变化，继续尝试下一个', { profileId: profile.id, node: next, ip });
+        continue;
+      }
+      if (localIp && ip === localIp) {
+        lastErr = '节点「' + next + '」的出口 IP 与本机真实 IP 相同（直连型节点，已拒绝）';
+        this.logger.warn('换 IP 候选节点是直连型，继续尝试下一个', { profileId: profile.id, node: next, ip });
         continue;
       }
       ch.node = next;

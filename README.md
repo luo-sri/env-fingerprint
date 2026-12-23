@@ -1,6 +1,6 @@
 # 浏览器环境指纹插件（Browser Env Fingerprint Plugin）
 
-![version](https://img.shields.io/badge/version-2.4.5-blue)
+![version](https://img.shields.io/badge/version-2.5.0-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![electron](https://img.shields.io/badge/Electron-43-47848F)
 ![chrome](https://img.shields.io/badge/Chrome-real%20browser-4285F4)
@@ -70,16 +70,17 @@
 
 ### 代理与 IP
 - 🔗 **一环境一 IP**：内置 mihomo 内核为每个环境分配独立 `listeners` 端口（41000-42999）+ 独立 `select` 节点组
-- 📦 **订阅导入**：支持 Clash / hysteria2 / ss / trojan / vmess / vless / 节点分享链接，直接转成内核配置
+- 📦 **订阅导入（逐节点入库）**：支持 Clash YAML（行内/块状）/ base64 / 节点分享链接，解析出的**每个节点**都会写入代理池，可在新建环境或选节点时直接指定
 - 🧦 **认证代理**：Chrome 不支持带账号密码的代理 → 内置本地中继自动补 `Proxy-Authorization` / SOCKS5 认证
 - 🔍 **出口 IP 取证**：CONNECT 隧道 → TLS → 真实 HTTPS GET 回显 IP，只有「IP 真的变了」才算代理生效
-- ♻️ **失效自动救援**：指定代理挂了会自动从池里换一个能用的，并明确告知
+- 🛡 **禁止静默降级**：节点/代理不可用时**不会自动换节点**；检测只读、不改配置；可在设置中开启「自动降级可用节点」（默认关闭），开启后也需弹窗确认并选择目标节点
 - 🆓 **34 个免费代理源**：含 jsDelivr 国内镜像、8 个国内/国外 API、3 个国内免费代理站，单源配额 + 国内保底抽样
-- 🌐 **全局代理（类 VPN）**：一键把系统代理指向内核，让所有遵循系统代理的应用走代理（退出自动恢复）
+- 🌐 **全局代理（系统代理模式）**：可选功能，把 Windows 系统代理指向内核，让其他遵循系统代理的软件也走代理（退出自动恢复）；环境浏览器各自独立走代理，平时无需开启
 
 ### 检测与诊断
-- 📊 **环境检测页**：出口 IP、归属地、时区/语言、WebGL/Canvas 指纹、webdriver 状态
-- 🚀 **海外站点实时测速**：Google / YouTube / ChatGPT / X / Facebook / Instagram / Wikipedia / GitHub / Netflix，一键点击直达，并给出「能不能翻墙」的明确结论
+- 📊 **环境检测页**：出口 IP、归属地、时区/语言、WebGL/Canvas 指纹、webdriver 状态；现代卡片式布局、站点图标、快捷导航
+- 🚀 **海外站点实时测速**：Google / YouTube / ChatGPT / X / Facebook / Instagram / Wikipedia / GitHub / Netflix，一键点击直达，并给出「能不能翻墙」的明确结论（服务端经环境代理通道兜底探测，减少误报）
+- 🏷 **版本号与自动更新**：标题栏显示当前版本；GitHub 仓库有新版本时版本号变红提醒，点击确认后自动下载，重启应用完成更新（无需手动运行安装程序）
 
 ---
 

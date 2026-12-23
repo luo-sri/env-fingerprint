@@ -81,3 +81,50 @@ test('空文本返回空节点', () => {
   assert.strictEqual(r.nodes.length, 0);
   assert.strictEqual(r.format, 'empty');
 });
+
+test('base64 订阅带换行也能解析出全部节点（v2.5.0 修复）', () => {
+  const lines = [
+    'trojan://pass@us.example.com:443#美国-1',
+    'trojan://pass@jp.example.com:443#日本-1',
+    'trojan://pass@hk.example.com:443#香港-1'
+  ];
+  const b64 = Buffer.from(lines.join('\n'), 'utf8').toString('base64').replace(/(.{20})/g, '$1\n');
+  const r = parseSubscription(b64);
+  assert.strictEqual(r.format, 'base64');
+  assert.strictEqual(r.nodes.length, 3);
+});
+
+test('块状风格 Clash YAML 解析出全部节点', () => {
+  const yaml = [
+    'mixed-port: 7890',
+    'proxies:',
+    '  - name: "🇭🇰 HK香港-01"',
+    '    type: hysteria2',
+    '    server: hk.example.com',
+    '    port: 18385',
+    '    password: secret',
+    '    sni: hk.example.com',
+    '  - name: 美国-2, 专线',
+    '    type: ss',
+    '    server: us.example.com',
+    '    port: 28204',
+    '    cipher: chacha20-ietf-poly1305',
+    '    password: xyz',
+    '  - { name: 日本-3, type: trojan, server: jp.example.com, port: 443, password: p }',
+    'proxy-groups:',
+    '  - name: 节点选择',
+    '    type: select',
+    '    proxies:',
+    '      - HK香港-01'
+  ].join('\n');
+  const r = parseSubscription(yaml);
+  assert.strictEqual(r.format, 'clash-yaml');
+  assert.strictEqual(r.nodes.length, 3);
+  assert.strictEqual(r.nodes[0].name, '🇭🇰 HK香港-01');
+  assert.strictEqual(r.nodes[0].region, 'HK-香港');
+  assert.strictEqual(r.nodes[0].sni, 'hk.example.com');
+  assert.strictEqual(r.nodes[1].name, '美国-2, 专线');
+  assert.strictEqual(r.nodes[1].region, 'US-美国');
+  assert.strictEqual(r.nodes[2].name, '日本-3');
+  assert.strictEqual(r.nodes[2].type, 'trojan');
+});

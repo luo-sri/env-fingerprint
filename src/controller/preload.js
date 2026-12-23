@@ -9,6 +9,7 @@ const channels = [
   'profiles:list', 'profiles:getDefault', 'profiles:create', 'profiles:remove',
   'profiles:update', 'profiles:setDefault', 'profiles:regenerate', 'profiles:rotateProxy', 'profiles:switchProxy', 'profiles:checkProxy', 'profiles:checkAllProxies',
   'profiles:proxyNodes', 'profiles:setNode', 'profiles:applyManualProxy',
+  'profiles:fallbackCandidates', 'profiles:applyFallback',
   'chrome:launch', 'chrome:close', 'chrome:incognito', 'chrome:switchEnv', 'chrome:fpcheck',
   'chrome:check', 'chrome:selectPath', 'chrome:openDownload', 'chrome:redetect', 'chrome:status',
   'window:minimize', 'window:close', 'window:maximize',
@@ -18,7 +19,8 @@ const channels = [
   'proxypool:parseSubscription', 'proxypool:importSubscription', 'proxypool:importContent',
   'proxypool:coreStatus', 'proxypool:coreDownload', 'proxypool:coreGroups', 'proxypool:coreSwitchNode', 'proxypool:coreStop',
   'proxypool:globalProxyStatus', 'proxypool:globalProxyEnable', 'proxypool:globalProxyDisable',
-  'proxypool:tagRegions', 'proxypool:healthCheck'
+  'proxypool:tagRegions', 'proxypool:healthCheck',
+  'app:version', 'app:checkUpdate', 'app:downloadUpdate', 'app:restartUpdate'
 ];
 
 contextBridge.exposeInMainWorld('mirage', {
@@ -38,6 +40,9 @@ contextBridge.exposeInMainWorld('mirage', {
     }
     if (channel === 'proxypool:testProgress') {
       ipcRenderer.on('proxypool:testProgress', (e, data) => callback(data));
+    }
+    if (channel === 'app:updateProgress') {
+      ipcRenderer.on('app:updateProgress', (e, data) => callback(data));
     }
   }
 });

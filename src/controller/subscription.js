@@ -316,11 +316,12 @@ function parseSubscription(text) {
     if (nodes.length > 0) return { nodes, format: 'clash-yaml', rawLen: raw.length };
   }
 
-  // 2. base64 编码的节点列表
-  const looksBase64 = /^[A-Za-z0-9+/=\s]+$/.test(raw) && raw.length > 16 && !raw.includes('\n');
+  // 2. base64 编码的节点列表（机场订阅常见：base64 会按 76 字符换行，不能要求"单行"）
+  const compact = raw.replace(/\s+/g, '');
+  const looksBase64 = /^[A-Za-z0-9+/=]+$/.test(compact) && compact.length > 16;
   if (looksBase64) {
     try {
-      const decoded = Buffer.from(raw, 'base64').toString('utf8');
+      const decoded = Buffer.from(compact, 'base64').toString('utf8');
       if (decoded.includes('://') || decoded.includes('proxies:')) {
         const inner = parseSubscription(decoded);
         if (inner.nodes.length > 0) return { ...inner, format: 'base64', rawLen: raw.length };
@@ -338,49 +339,80 @@ function parseSubscription(text) {
   return { nodes: [], format: 'unknown', rawLen: raw.length };
 }
 
-/**
- * 解析 Clash YAML 的 proxies 段（行内 JSON 风格 `- { name: 'x', server: y, ... }`）
- */
-function parseClashYaml(text) {
-  const nodes = [];
-  const lines = text.split('\n');
-  let inProxies = false;
-  for (let line of lines) {
-    const trimmed = line.trim();
-    if (!inProxies) {
-      if (/^proxies\s*:/.test(trimmed)) inProxies = true;
-      continue;
-    }
-    // 退出 proxies 段（遇到新的顶层 key）
-    if (/^[a-zA-Z-]+\s*:/.test(trimmed) && !trimmed.startsWith('-')) break;
-    if (!trimmed.startsWith('-')) continue;
-
-    const node = parseClashNode(trimmed);
-    if (node) nodes.push(node);
+/** 去掉 YAML 标量两端引号并处理转义 */
+function unquoteYaml(v) {
+  let s = String(v == null ? '' : v).trim();
+  if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
+    const q = s[0];
+    s = s.slice(1, -1);
+    if (q === "'") s = s.replace(/''/g, "'");
+    else s = s.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
   }
-  return nodes;
+  return s;
 }
 
-/** 解析单条 Clash 行内节点 `- { name: 'x', type: ss, server: y, port: 28203, ... }` */
-function parseClashNode(line) {
-  // 提取花括号内容
-  const brace = line.match(/\{(.*)\}$/);
-  if (!brace) return null;
-  const body = brace[1];
-  const get = (key) => {
-    // 匹配 `key: value` 或 `key: 'value'`（body 开头可能有空格，用 (?:^|,)\s* 兼容）
-    const m = body.match(new RegExp("(?:^|,)\\s*" + key + ":\\s*([^,]+)"));
-    if (!m) return '';
-    let v = m[1].trim();
-    if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"'))) {
-      v = v.slice(1, -1);
+/** 按顶层分隔符切分（忽略引号/括号内的分隔符）—— 节点名里带逗号也不会解析错 */
+function splitTopLevel(s, sep) {
+  const out = [];
+  let cur = '';
+  let quote = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < s.length) { cur += s[++i]; continue; }
+      if (ch === quote) quote = '';
+      continue;
     }
-    return v;
-  };
-  const name = get('name');
-  const type = get('type').toLowerCase();
-  const server = get('server');
-  const port = parseInt(get('port')) || 0;
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if (ch === '{' || ch === '[' || ch === '(') { depth++; cur += ch; continue; }
+    if (ch === '}' || ch === ']' || ch === ')') { depth = Math.max(0, depth - 1); cur += ch; continue; }
+    if (ch === sep && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim() !== '') out.push(cur);
+  return out;
+}
+
+/** 找顶层冒号位置（跳过引号内的冒号） */
+function findTopLevelColon(s) {
+  let quote = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '{' || ch === '[' || ch === '(') { depth++; continue; }
+    if (ch === '}' || ch === ']' || ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (ch === ':' && depth === 0) return i;
+  }
+  return -1;
+}
+
+/** 解析 YAML 行内映射 `{ name: 'x', server: y, ... }` 的内容 */
+function parseFlowMap(body) {
+  const map = {};
+  for (const part of splitTopLevel(body, ',')) {
+    const ci = findTopLevelColon(part);
+    if (ci < 0) continue;
+    const key = unquoteYaml(part.slice(0, ci));
+    const val = unquoteYaml(part.slice(ci + 1));
+    if (key) map[key] = val;
+  }
+  return map;
+}
+
+/** 把键值映射转成统一节点对象（伪节点/缺字段返回 null） */
+function nodeFromMap(map) {
+  const name = String(map.name || '').trim();
+  const type = String(map.type || '').trim().toLowerCase();
+  const server = String(map.server || '').trim();
+  const port = parseInt(map.port, 10) || 0;
   // 流量/套餐信息伪节点（name 含"剩余流量/重置/到期"）跳过
   if (name && /剩余流量|距离下次|套餐到期/.test(name)) return null;
   if (!server || !port) return null;
@@ -389,11 +421,114 @@ function parseClashNode(line) {
     type: type || 'unknown',
     server, port,
     region: regionFromName(name),
-    password: get('password'),
-    uuid: get('uuid'),
-    cipher: get('cipher'),
-    sni: get('sni')
+    password: String(map.password || ''),
+    uuid: String(map.uuid || ''),
+    cipher: String(map.cipher || ''),
+    sni: String(map.sni || '')
   };
+}
+
+/** 解析单条 Clash 行内节点 `- { name: 'x', type: ss, server: y, port: 28203, ... }` */
+function parseClashNode(line) {
+  const brace = line.match(/\{(.*)\}/s);
+  if (!brace) return null;
+  return nodeFromMap(parseFlowMap(brace[1]));
+}
+
+/**
+ * 解析 Clash YAML 的 proxies 段：
+ *   - 行内风格 `- { name: 'x', ... }`（含跨行）
+ *   - 块状风格 `- name: x` + 缩进的 `type/server/port/...`
+ * 旧实现只认单行 `{...}`，块状 YAML 会解析出 0 个节点。
+ */
+function parseClashYaml(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const nodes = [];
+  let inProxies = false;
+  let baseIndent = -1;
+  let curMap = null;        // 当前块状节点
+  let curIndent = -1;
+  let flowBuf = '';         // 跨行行内映射缓冲
+  let flowIndent = -1;
+
+  const flushMap = () => {
+    if (curMap) {
+      const node = nodeFromMap(curMap);
+      if (node) nodes.push(node);
+      curMap = null;
+    }
+  };
+  const flushFlow = () => {
+    if (flowBuf) {
+      const node = parseClashNode(flowBuf);
+      if (node) nodes.push(node);
+      flowBuf = '';
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    const trimmed = line.trim();
+    if (!inProxies) {
+      if (/^proxies\s*:/.test(trimmed)) { inProxies = true; baseIndent = -1; }
+      continue;
+    }
+    // 退出 proxies 段（遇到新的顶层 key；顶格 '-' 仍属于列表）
+    if (/^[a-zA-Z_-]+\s*:/.test(line) && !trimmed.startsWith('-')) break;
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const indent = line.length - line.replace(/^\s+/, '').length;
+
+    // 正在收集跨行的行内映射
+    if (flowBuf) {
+      flowBuf += ' ' + trimmed;
+      const opens = (flowBuf.match(/\{/g) || []).length;
+      const closes = (flowBuf.match(/\}/g) || []).length;
+      if (closes >= opens) { flushFlow(); }
+      continue;
+    }
+
+    if (trimmed.startsWith('-')) {
+      const rest = trimmed.slice(1).trim();
+      if (baseIndent < 0) baseIndent = indent;
+      // 只处理 proxies 段直属的列表项（更深缩进的 '-' 属于节点内部嵌套结构，忽略）
+      if (indent > baseIndent && baseIndent >= 0) continue;
+      flushMap();
+      if (rest.startsWith('{')) {
+        const opens = (rest.match(/\{/g) || []).length;
+        const closes = (rest.match(/\}/g) || []).length;
+        if (closes >= opens) {
+          const node = parseClashNode(rest);
+          if (node) nodes.push(node);
+        } else {
+          flowBuf = rest;
+          flowIndent = indent;
+        }
+      } else if (rest) {
+        const ci = findTopLevelColon(rest);
+        if (ci > 0) {
+          curMap = {};
+          curMap[unquoteYaml(rest.slice(0, ci))] = unquoteYaml(rest.slice(ci + 1));
+          curIndent = indent;
+        }
+      }
+      continue;
+    }
+
+    // 块状节点的后续属性行（缩进比 '-' 行更深，且不是嵌套列表）
+    if (curMap && indent > curIndent) {
+      const ci = findTopLevelColon(trimmed);
+      if (ci > 0) {
+        const k = unquoteYaml(trimmed.slice(0, ci));
+        const v = trimmed.slice(ci + 1).trim();
+        // 嵌套结构（ws-opts 等）不参与节点核心字段解析
+        if (k && v !== '' && !/^[|>]/.test(v)) curMap[k] = unquoteYaml(v);
+      }
+    }
+  }
+  flushMap();
+  flushFlow();
+  return nodes;
 }
 
 /** 解析 URI 型节点（ss:// vmess:// trojan:// vless:// 等） */

@@ -8,7 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const { pathToFileURL } = require('url');
-const { ChromeLauncher } = require('./chrome-launcher');
+const { ChromeLauncher, buildProxyArg } = require('./chrome-launcher');
 const { CdpClient } = require('./cdp-client');
 const { ProfileManager } = require('./profile-manager');
 const { Logger } = require('./logger');
@@ -17,15 +17,25 @@ const { fetchSubscription, parseSubscription, detectClashPort, extractNodeLinks,
 const { ProxyCore, MIHOMO_URL } = require('./proxy-core');
 const { ProxyChannelManager } = require('./proxy-channel');
 const { LocalProxyRelay } = require('./proxy-relay');
-const { egressViaProxy, directEgressIp } = require('./egress');
+const { egressViaProxy, directEgressIp, localPublicIp } = require('./egress');
+const updater = require('./updater');
 
 // 环境检测面板（由本地 HTTP 服务提供，避免 file:// 下 fetch 受限，且能携带校验参数）
 const FP_PANEL_FILE = path.join(__dirname, '..', 'ui', 'fp-panel.html');
 let panelPort = 0;
 let FP_PANEL_URL = pathToFileURL(FP_PANEL_FILE).href;
 
-// 禁用硬件加速（解决部分机器 GPU 驱动不兼容 Electron 导致的崩溃问题）
-app.disableHardwareAcceleration();
+// 硬件加速（v2.5.0）：
+//   旧实现无条件 disableHardwareAcceleration()，整个界面走软件渲染 → 滚动/切换/弹窗都发涩。
+//   现在默认开启硬件加速；只有用户在设置里标记 disableGpu，或 GPU 进程反复崩溃时，才自动降级为软件渲染。
+function shouldDisableGpu() {
+  if (process.env.MIRAGE_DISABLE_GPU === '1') return true;
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(getDataDir(), 'settings.json'), 'utf8'));
+    return !!(raw && raw.disableGpu === true);
+  } catch (e) { return false; }
+}
+if (shouldDisableGpu()) app.disableHardwareAcceleration();
 
 // 设置 Windows 应用 ID，确保任务栏图标正确显示（否则 frame:false 窗口显示 Electron 默认图标）
 app.setAppUserModelId('com.mirage.browser');
@@ -68,6 +78,10 @@ let healthCheckTimer = null; // 代理池健康维护定时器（需求2）
 let sysProxyBackup = null; // 系统代理原始设置备份（需求3：全局代理）
 let syncRunning = null;    // 代理池同步互斥锁（防止 UI/定时任务/健康维护并发同步互相覆盖）
 let localIpCache = { ip: '', at: 0 }; // 本机真实公网 IP 缓存（判断代理是否泄漏真实 IP）
+let coreEgressCache = { ip: '', at: 0, port: 0 }; // 内核出口 IP 缓存（避免每次刷新代理池都发网络请求）
+let forceQuit = false; // 自动更新/退出时绕过"关闭即隐藏到托盘"
+let updateState = { info: null, prepared: null }; // 自动更新状态
+const UPDATE_REPO = 'luo-sri/env-fingerprint';
 
 // ---- 根据代理地区覆盖指纹的时区 ----
 // 注意：只覆盖 fingerprint（本次启动生效），不覆盖 profile.options（保留用户配置）。
@@ -185,11 +199,15 @@ async function prepareProxy(profile) {
   // ① 订阅通道（每环境独立端口 + 独立节点）
   if (shouldUseCoreChannel(profile)) {
     // 关键（v2.4.4）：把"用户当初选的地区"作为挑节点的偏好传下去。
-    // 旧实现不看用户选的是哪个地区，直接随机挑节点 → 新建时选的是"美国"，
-    // 启动后卡片却变成"日本/新加坡"，用户看到的就是"我选的代理被改掉了"。
+    // 关键（v2.5.0）：如果用户选的是具体节点（pool[0].node），必须把 node 传下去，
+    //   旧实现只传 region → 用户指定的节点被忽略，按地区随机挑 → 看起来像"自动降级/自动换节点"。
     const pickedEntry = (profile.proxy.pool && profile.proxy.pool[0]) || null;
     const regionHint = regionHintOf(profile);
-    const r = await channels.ensureChannel(profile, regionHint ? { region: regionHint } : {});
+    const nodeHint = (pickedEntry && pickedEntry.node) || '';
+    const chOpts = {};
+    if (regionHint) chOpts.region = regionHint;
+    if (nodeHint) chOpts.node = nodeHint;
+    const r = await channels.ensureChannel(profile, chOpts);
     if (r.ok) {
       profile.proxy.channel = {
         kind: 'core', port: r.port, localPort: r.port,
@@ -203,32 +221,30 @@ async function prepareProxy(profile) {
       profiles._save();
       return { ok: true, kind: 'core', localPort: r.port, port: r.port, egressIp: r.egressIp, region: r.region, node: r.node, expectProxy: true };
     }
-    // v2.4.6：节点"出口等于本机真实 IP"时，是被安全策略主动拒绝的，
-    // 绝不能回退到免费代理池（那属于静默降级：用户以为在用订阅节点，实际换成了别的出口）。
-    if (r.directRejected) {
+    // v2.4.6：节点"出口等于本机真实 IP"时，是被安全策略主动拒绝的，绝不能回退免费代理。
+    // v2.5.0：节点不可用时**不再自动换节点/降级**，把候选节点交回 UI 弹窗确认。
+    if (r.needFallback) {
+      const failedNode = r.failedNode || (r.node || nodeHint || '');
       return {
         ok: false,
-        error: r.error,
-        hint: '这个节点的出口与你的真实 IP 相同（机场里常见的"直连/回国"节点）。用它等于没走代理。请点「换 IP」换一个真正出海的节点。',
+        kind: 'core',
+        needFallback: true,
+        failedNode,
+        candidates: r.candidates || [],
+        directRejected: !!r.directRejected,
+        error: r.error || ('订阅节点' + (failedNode ? '「' + failedNode + '」' : '') + '当前不可用'),
+        hint: r.directRejected
+          ? '这个节点的出口与你的真实 IP 相同（机场里常见的"直连/回国"节点）。用它等于没走代理。请选择其他节点。'
+          : '这是你为该环境指定的节点。为避免真实 IP 泄漏，程序不会自动改用其他代理。请确认后选择其他可用节点。',
         needSubscription: false
       };
     }
-    // 交付原则：用户选的是订阅节点时，**绝不允许偷偷换成免费明文代理**。
-    // 旧实现 canFallback 在 ai 模式下恒为真 → 节点一挂就静默降级到免费代理池，
-    // 用户看到的出口 IP 变成某个免费代理（如 147.161.247.10）、地区消失、翻不了墙，
-    // 而界面上完全看不出"已经降级了"。宁可直接报错让用户换节点。
-    const userPickedCore = isCoreProxy(pickedEntry);
-    const canFallback = !userPickedCore && (mode === 'ai' || (mode === 'pool' && !profile.proxy.pinned));
-    if (!canFallback) {
-      return {
-        ok: false,
-        error: r.error || ('订阅节点' + (profile.proxy.channel && profile.proxy.channel.node ? '「' + profile.proxy.channel.node + '」' : '') + '当前不可用'),
-        hint: '这是你为该环境指定的订阅节点。为避免真实 IP 泄漏，程序不会自动改用免费代理。请点「换 IP」换一个节点，或在环境详情里重新选择节点。',
-        needSubscription: !!r.needSubscription
-      };
-    }
-    logger.warn('订阅通道不可用，回退到代理池明文代理', { profileId: profile.id, err: r.error });
-    profile.proxy.channel = null;
+    return {
+      ok: false,
+      error: r.error || ('订阅节点' + (profile.proxy.channel && profile.proxy.channel.node ? '「' + profile.proxy.channel.node + '」' : '') + '当前不可用'),
+      hint: '请点「换 IP」或「选节点」重新选择可用节点。',
+      needSubscription: !!r.needSubscription
+    };
   }
 
   // ② 明文代理（代理池 / 手动）
@@ -265,18 +281,11 @@ async function preparePlainProxy(profile, mode) {
   const fallbackUniq = dedupe(pool.slice().sort(() => Math.random() - 0.5))
     .filter(c => !primaryUniq.some(p => p.host === c.host && p.port === c.port));
 
-  let candidates;
-  let maxTry;
-  if (autoAllowed) {
-    candidates = primaryUniq.concat(fallbackUniq);
-    maxTry = Math.min(8, candidates.length);
-  } else {
-    // 指定代理：先只测它；不通再"救援"（否则用户会发现以前能启动、现在启动不了）
-    candidates = primaryUniq.concat(fallbackUniq);
-    maxTry = primaryUniq.length ? 1 : 0;
-  }
-  if (!candidates.length) {
+  if (!primaryUniq.length && !fallbackUniq.length) {
     return { ok: false, error: '没有可用的代理：代理池为空，请先在「IP 代理池」导入订阅或同步代理' };
+  }
+  if (!autoAllowed && !primaryUniq.length) {
+    return { ok: false, kind: 'plain', needFallback: true, failedNode: '', candidates: plainCandidatesForUi(fallbackUniq), error: '指定的代理当前不可用，请重新选择代理' };
   }
 
   const localIp = await getLocalPublicIp();
@@ -334,10 +343,10 @@ async function preparePlainProxy(profile, mode) {
     return { c, ip: r.ip };
   };
 
-  // ① 指定代理优先（单个快速判定：用户明确指定时不能乱换）
-  //    自动模式（ai / 未 pin 的 pool）走"分组并行取证"，把最坏 8×9s=72s 压到 3×7s≈21s
+  // ① 自动模式（ai / 未 pin 的 pool）：分组并行取证，选第一个真正改变出口 IP 的
+  //    指定模式（用户明确选了某个代理/手动代理）：只测它，**不自动换别的代理**。
   if (autoAllowed) {
-    const list = candidates.slice(0, 9);
+    const list = primaryUniq.concat(fallbackUniq).slice(0, 9);
     const GROUP = 3;
     for (let i = 0; i < list.length; i += GROUP) {
       const group = list.slice(i, i + GROUP);
@@ -345,109 +354,42 @@ async function preparePlainProxy(profile, mode) {
       const win = hits.find(h => h);
       if (win) return await applyCandidate(win.c, win.ip);
     }
-    primaryFailed = true;
   } else {
-    // 指定代理已被标记为"刚失效"时 maxTry 会是 0：此时直接进入救援分支，
-    // 否则会走到最后的 return 报错，用户会发现"以前能启动、现在启动不了"。
-    if (!maxTry) primaryFailed = true;
-    for (let i = 0; i < maxTry; i++) {
-      const hit = await probe(candidates[i]);
-      if (hit) return await applyCandidate(hit.c, hit.ip);
-      primaryFailed = true;
-    }
+    const hit = await probe(primaryUniq[0]);
+    if (hit) return await applyCandidate(hit.c, hit.ip);
   }
 
-  // ② 指定代理失效 → 从代理池救援（并行 3 个一组，最多 6 个），并明确告知用户已改用其它代理
-  if (primaryFailed && !autoAllowed && fallbackUniq.length) {
-    const rescueList = fallbackUniq.slice(0, 6);
-    const GROUP = 3;
-    for (let i = 0; i < rescueList.length; i += GROUP) {
-      const group = rescueList.slice(i, i + GROUP);
-      const hits = await Promise.all(group.map(probe));
-      const win = hits.find(h => h);
-      if (win) {
-        const got = await applyCandidate(win.c, win.ip);
-        const oldName = primaryUniq[0] ? (primaryUniq[0].host + ':' + primaryUniq[0].port) : '原代理';
-        got.warning = '原指定的代理 ' + oldName + ' 已失效（' + (lastErr || '不可用') + '），本次已临时改用 ' + got.cand.host + ':' + got.cand.port + '。你原来的选择仍然保留在环境配置里（卡片上会标注"临时降级"），失效标记 10 分钟后自动重试。建议在「IP 代理池」重新挑选或导入订阅节点。';
-        // v2.4.4：不再解除 pin，也不再改写 pool —— 用户的配置就是用户的配置，
-        // 程序只记录"本次实际用的是谁"。解除 pin 会让环境下次意外跳到别的代理，
-        // 正是用户反馈的"我选的代理自己变了"。
-        profiles._save();
-        return got;
-      }
-    }
+  // ② 失败：不再静默"救援"换代理（v2.5.0）。
+  //    旧实现在用户指定的代理失效时自动改用代理池里另一个代理，
+  //    用户看到的是"我选的 IP 自己变了"。现在把候选交回 UI，弹窗确认后由用户选择。
+  const failedCand = primaryUniq[0] || null;
+  const failedNode = failedCand ? (failedCand.name || (failedCand.host + ':' + failedCand.port)) : '';
+  if (!autoAllowed) {
+    return {
+      ok: false,
+      kind: 'plain',
+      needFallback: true,
+      failedNode,
+      failedHost: failedCand ? failedCand.host : '',
+      failedPort: failedCand ? failedCand.port : 0,
+      candidates: plainCandidatesForUi(fallbackUniq),
+      error: '指定的代理 ' + (failedCand ? failedCand.host + ':' + failedCand.port : '') + ' 不可用（' + (lastErr || '不可用') + '）。为避免 IP 被悄悄替换，程序不会自动改用其他代理，请确认后选择其他可用代理。'
+    };
   }
-
   return {
     ok: false,
-    error: (autoAllowed ? ('尝试了 ' + triedCount + ' 个代理均无法改变出口 IP（' + lastErr + '）。') : ('指定的代理 ' + (primaryUniq[0] ? primaryUniq[0].host + ':' + primaryUniq[0].port : '') + ' 不可用（' + lastErr + '），代理池里也没有可替代的可用代理。')) +
+    error: '尝试了 ' + triedCount + ' 个代理均无法改变出口 IP（' + (lastErr || '不可用') + '）。' +
       '免费公共代理极易失效，且大多是国内 IP（访问不了 Google/ChatGPT）。请在「IP 代理池 → 导入订阅」导入你的机场订阅，用订阅节点为每个环境分配独立海外 IP。'
   };
 }
 
-/**
- * 环境当前代理失效 → 现场从代理池挑一个"出口 IP 真的变了"的顶上。
- *
- * 为什么需要（用户实测问题）：代理池里的免费代理是分钟级时效，同步那一刻可用、
- * 过一会儿就挂；用户看到池子里"✓ 可用"，进环境一检测却失败。
- * 与其只报失败，不如当场换一个能用的，并明确告知"原代理已失效，已自动换用 X"。
- *
- * @param {object} profile 环境
- * @param {string} localIp 本机真实 IP（避免把"没走代理"误判成有效）
- * @param {number} maxTry 最多试几个候选（批量检测时传小值，避免整体变慢）
- * @returns {Promise<null|{host:string,port:number,egressIp:string,region:string}>}
- */
-async function rescuePlainProxy(profile, localIp, maxTry) {
-  const limit = Math.max(1, Math.min(5, maxTry || 3));
-  const poolData = settingsStore.read('proxypool', { proxies: [] });
-  const cur = (profile.proxy && profile.proxy.channel && profile.proxy.channel.upstream) || {};
-  const pool = (poolData.proxies || []).filter(p =>
-    p && p.host && p.port && !isCoreProxy(p) && !(p.host === cur.host && p.port === cur.port)
-  );
-  if (!pool.length) return null;
-
-  // 优先挑"上次出口取证通过 / 未被标记失效"的
-  const ranked = pool.slice().sort((a, b) => {
-    const sa = (a._testResult === 'ok' ? 2 : 0) + (a._egressOk ? 1 : 0) - (a._failCount || 0);
-    const sb = (b._testResult === 'ok' ? 2 : 0) + (b._egressOk ? 1 : 0) - (b._failCount || 0);
-    return sb - sa;
-  }).slice(0, limit);
-
-  const local = localIp || await getLocalPublicIp();
-  for (const c of ranked) {
-    const r = await egressViaProxy(c, { timeout: 6000 });
-    if (!r.ip || (local && r.ip === local)) continue;
-
-    let localPort = 0;
-    let kind = 'upstream';
-    if (c.username) {
-      try {
-        const rr = await relay.ensure(profile.id, c, 0);
-        localPort = rr.port; kind = 'relay';
-      } catch (e) { logger.warn('救援代理启动中继失败', { err: String(e) }); }
-    }
-    // v2.4.4：同理不覆盖用户选择。只把"原代理已失效"作为一个健康标记写回原条目，
-    // 10 分钟内不再拿它去撞（既省掉每次启动固定的 7s 探测，又不丢失用户的配置）。
-    if (profile.proxy.pool && profile.proxy.pool[0]) {
-      profile.proxy.pool[0]._deadAt = new Date().toISOString();
-      profile.proxy.pool[0]._deadReason = '出口 IP 取证失败';
-    }
-    const oldNode = (profile.proxy.channel && profile.proxy.channel.node) || '';
-    profile.proxy.channel = {
-      kind, localPort, port: c.port,
-      host: c.host,
-      upstream: { scheme: c.scheme || 'http', host: c.host, port: c.port, username: c.username || '', password: c.password || '' },
-      node: c.name || (c.host + ':' + c.port),
-      region: c.region || '', egressIp: r.ip,
-      fallback: true,
-      requestedNode: oldNode,
-      updatedAt: new Date().toISOString()
-    };
-    profiles._save();
-    logger.info('检测时自动救援代理成功', { proxy: c.host + ':' + c.port, egressIp: r.ip });
-    return { host: c.host, port: c.port, egressIp: r.ip, region: c.region || '', name: c.name || '' };
-  }
-  return null;
+/** 给 UI 弹窗用的候选代理（不暴露账号密码；应用时后端按 host:port 回查代理池） */
+function plainCandidatesForUi(list) {
+  return (list || []).slice(0, 12).map(c => ({
+    host: c.host, port: c.port, scheme: c.scheme || 'http',
+    name: c.name || (c.host + ':' + c.port),
+    region: c.region || '', source: c.source || 'ai'
+  }));
 }
 
 // 生成检测面板 URL（携带环境名/节点/期望出口 IP/代理入口，供面板做"代理是否真正生效"对比）
@@ -458,22 +400,21 @@ function getFpPanelUrl(profile, extra) {
   if (profile && profile.name) q.push('env=' + encodeURIComponent(profile.name));
   if (ch.node) q.push('node=' + encodeURIComponent(ch.node));
   // v2.4.4：把地区带给检测页 —— 用户反馈"代理链路板块没有显示当前地区"
+  const expectIp = (extra && extra.expect) || ch.egressIp || '';
   if (ch.region) q.push('region=' + encodeURIComponent(ch.region));
   if (ch.kind) q.push('kind=' + ch.kind);
-  if (ch.egressIp) q.push('expect=' + encodeURIComponent(ch.egressIp));
+  if (expectIp) q.push('expect=' + encodeURIComponent(expectIp));
   if (ch.localPort) q.push('port=' + ch.localPort);
   if (ch.kind === 'core' && ch.port) q.push('corePort=' + ch.port);
   if (ch.kind !== 'core' && ch.upstream && ch.upstream.host) {
     q.push('up=' + encodeURIComponent(ch.upstream.host + ':' + ch.upstream.port));
   }
-  if (extra && extra.expect) q.push('expect=' + encodeURIComponent(extra.expect));
   return base + (q.length ? ('?' + q.join('&')) : '');
 }
 
 /**
- * 统一的浏览器启动参数：默认打开检测页，并按设置决定是否用 --app 独立窗口模式。
- * 所有启动点（首次启动 / 换 IP 重启 / 换环境 / 重启浏览器）都必须走这里，
- * 否则会出现"有的环境是独立窗口、有的还是 Chrome 默认窗口"的不一致。
+ * 统一的浏览器启动参数：默认打开本地占位页（连接 CDP 注入指纹后立即导航到检测页），
+ * 并按设置决定是否用 --app 独立窗口模式。所有启动点必须走这里。
  */
 function browserLaunchOpts(profile, extra) {
   const o = Object.assign({ url: getFpPanelUrl(profile) }, extra || {});
@@ -483,57 +424,190 @@ function browserLaunchOpts(profile, extra) {
   return o;
 }
 
-/** 本机真实公网 IP（缓存 10 分钟）—— 用于识别"出口 IP 仍是本机 IP"的泄漏场景 */
+/** 本机真实公网 IP（与通道管理器共享 10 分钟缓存 + 并发去重）—— 用于识别"出口 IP 仍是本机 IP"的泄漏场景 */
 async function getLocalPublicIp() {
-  const now = Date.now();
-  if (localIpCache.ip && now - localIpCache.at < 10 * 60 * 1000) return localIpCache.ip;
-  const ip = await directEgressIp({ timeout: 6000 });
-  if (ip) localIpCache = { ip, at: now };
-  return ip;
+  const ip = await localPublicIp({ timeout: 5000 });
+  if (ip) localIpCache = { ip, at: Date.now() };
+  return ip || localIpCache.ip || '';
 }
+
+/**
+ * 启动后等待页面 reload 完成一小段时间（指纹脚本需要新文档才生效）。
+ * 300ms 是实测折中：本地检测页重新加载 <100ms，足够脚本挂载；不再固定干等 2s。
+ */
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 /**
  * 重启某个环境已运行的 Chrome（换代理/换 IP 后必须重启）
  * 原因：Chrome 的 socket 池会复用旧连接，即使内核已切节点，同站点仍可能走旧 IP；
  *       重启是"出口 IP 一定变化"的唯一确定性做法（市面指纹浏览器同样如此）。
+ * v2.5.0 提速：出口取证与指纹校验并行（fetch 取证不再整页跳转），只在需要时刷新检测页。
  */
 async function restartChrome(profile) {
   const inst = launcher.get(profile.id);
   if (!inst) return { restarted: false, port: 0, egressIp: '' };
   try { cdp.disconnect(profile.id); } catch (e) {}
   try { launcher.close(profile.id); } catch (e) {}
-  await new Promise(r => setTimeout(r, 700));
+  await sleep(450);
   const result = await launcher.launch(profile, browserLaunchOpts(profile));
   await cdp.connect(result.port, profile);
-  // v2.4.4 提速：先取证（这一步本身会导航，页面必然重新加载），再校验指纹 ——
-  // 页面已是最新文档，verifyFingerprint 就不必再干等 2s，一次省约 1.7s。
-  const ip = await cdp.getEgressIp(result.port, 12000).catch(() => '');
-  const verify = await cdp.verifyFingerprint(result.port, profile, { skipWait: !!ip }).catch(() => null);
+  await sleep(30);
+  const [ipRaw, verify] = await Promise.all([
+    cdp.getEgressIpFast(result.port, 6000).catch(() => ''),
+    cdp.verifyFingerprint(result.port, profile, { skipWait: true }).catch(() => null)
+  ]);
+  let ip = ipRaw;
+  if (!ip) {
+    ip = await cdp.getEgressIp(result.port, 6000).catch(() => '');
+  }
   if (ip && profile.proxy && profile.proxy.channel) {
     profile.proxy.channel.egressIp = ip;
     profile.proxy.channel.verifiedAt = new Date().toISOString();
     profiles._save();
   }
-  await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
+  // 若走了整页导航兜底，再回到检测页（本地页面，加载很快）
+  if (!ipRaw) await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
   return { restarted: true, port: result.port, egressIp: ip, fingerprintVerified: verify ? verify.matched : null };
+}
+
+/**
+ * 服务端连通性探测（供检测页 /probe 兜底）：
+ * 通过环境自己的代理入口（本地内核 listener 或上游 HTTP 代理）发起 CONNECT + TLS + GET，
+ * 拿到任意 HTTP 状态行即视为"该站点经该代理可达"。不受浏览器并发/缓存/ORB 影响。
+ */
+function probeUrlViaProxy(opts) {
+  const net = require('net');
+  const tls = require('tls');
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const timeout = Math.min(15000, Math.max(2000, parseInt(opts && opts.timeoutMs, 10) || 8000));
+    let settled = false;
+    let sock = null;
+    let tlsSock = null;
+    const done = (ok, extra) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hard);
+      try { sock && sock.destroy(); } catch (e) {}
+      try { tlsSock && tlsSock.destroy(); } catch (e) {}
+      resolve(Object.assign({ ok, ms: Date.now() - started }, extra || {}));
+    };
+    const hard = setTimeout(() => done(false, { error: '超时' }), timeout + 400);
+    let target;
+    try { target = new URL(opts.url); } catch (e) { return done(false, { error: 'URL 无效' }); }
+    if (target.protocol !== 'https:') return done(false, { error: '仅支持 https' });
+    const host = target.hostname;
+    const tlsPort = target.port ? parseInt(target.port, 10) : 443;
+    // 代理入口：优先 port（127.0.0.1 本地 HTTP 代理），其次 up（上游 host:port）
+    let proxy = null;
+    const pnum = parseInt(opts.port, 10);
+    if (pnum > 0 && pnum <= 65535) proxy = { host: '127.0.0.1', port: pnum };
+    else if (opts.up && /^[^\s:]+:\d+$/.test(String(opts.up))) {
+      const i = String(opts.up).lastIndexOf(':');
+      proxy = { host: String(opts.up).slice(0, i), port: parseInt(String(opts.up).slice(i + 1), 10) };
+    }
+    const sendHttp = (socket) => {
+      const path = target.pathname && target.pathname !== '/' ? target.pathname : '/';
+      socket.write('GET ' + path + ' HTTP/1.1\r\nHost: ' + target.host + '\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nAccept: */*\r\nConnection: close\r\n\r\n');
+      let buf = '';
+      socket.on('data', (d) => {
+        buf += d.toString('latin1');
+        const m = /^HTTP\/1\.[01]\s+(\d{3})/.exec(buf);
+        if (m) done(true, { status: parseInt(m[1], 10) });
+      });
+      socket.on('end', () => { if (!settled) done(false, { error: '无响应' }); });
+      socket.on('error', (e) => done(false, { error: String(e.code || e.message || e) }));
+    };
+    const startTls = (socket) => {
+      socket.setTimeout(0);
+      try {
+        tlsSock = tls.connect({ socket, servername: host, rejectUnauthorized: false }, () => sendHttp(tlsSock));
+        tlsSock.setTimeout(timeout, () => done(false, { error: 'TLS 超时' }));
+        tlsSock.on('error', (e) => done(false, { error: 'TLS: ' + String(e.code || e.message || e) }));
+      } catch (e) { done(false, { error: 'TLS 初始化失败' }); }
+    };
+    if (proxy) {
+      sock = net.connect(proxy.port, proxy.host);
+      sock.setTimeout(timeout, () => done(false, { error: '代理连接超时' }));
+      sock.on('error', (e) => done(false, { error: '代理连接失败: ' + String(e.code || e.message || e) }));
+      sock.on('connect', () => {
+        sock.write('CONNECT ' + host + ':' + tlsPort + ' HTTP/1.1\r\nHost: ' + host + ':' + tlsPort + '\r\nProxy-Connection: Keep-Alive\r\n\r\n');
+        let raw = Buffer.alloc(0);
+        const onData = (d) => {
+          raw = Buffer.concat([raw, d]);
+          const idx = raw.indexOf('\r\n\r\n');
+          if (idx < 0) { if (raw.length > 8192) done(false, { error: 'CONNECT 响应异常' }); return; }
+          const head = raw.slice(0, idx).toString('latin1');
+          if (!/^HTTP\/1\.[01]\s+200/.test(head)) { done(false, { error: 'CONNECT 被拒绝: ' + (head.split('\r\n')[0] || '') }); return; }
+          sock.removeListener('data', onData);
+          const rest = raw.slice(idx + 4);
+          if (rest.length) sock.unshift(rest);
+          startTls(sock);
+        };
+        sock.on('data', onData);
+      });
+    } else {
+      sock = net.connect(tlsPort, host);
+      sock.setTimeout(timeout, () => done(false, { error: '连接超时' }));
+      sock.on('error', (e) => done(false, { error: String(e.code || e.message || e) }));
+      sock.on('connect', () => startTls(sock));
+    }
+  });
 }
 
 /** 启动本地面板服务（只监听 127.0.0.1，端口随机） */
 function startPanelServer() {
+  let htmlCache = null;
+  let htmlMtime = 0;
   return new Promise((resolve) => {
-    const srv = http.createServer((req, res) => {
+    const srv = http.createServer(async (req, res) => {
       try {
         const u = new URL(req.url, 'http://127.0.0.1');
         if (u.pathname === '/panel' || u.pathname === '/') {
-          const html = fs.readFileSync(FP_PANEL_FILE);
+          // 文件未变化时直接用内存缓存（避免每次请求都同步读盘）
+          const st = fs.statSync(FP_PANEL_FILE);
+          if (!htmlCache || st.mtimeMs !== htmlMtime) {
+            htmlCache = fs.readFileSync(FP_PANEL_FILE);
+            htmlMtime = st.mtimeMs;
+          }
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-          res.end(html);
+          res.end(htmlCache);
+          return;
+        }
+        if (u.pathname === '/probe') {
+          const r = await probeUrlViaProxy({
+            url: u.searchParams.get('url') || '',
+            port: u.searchParams.get('port') || '',
+            up: u.searchParams.get('up') || '',
+            timeoutMs: u.searchParams.get('timeout') || 8000
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(r));
+          return;
+        }
+        if (u.pathname === '/egress') {
+          const started = Date.now();
+          const port = parseInt(u.searchParams.get('port') || '', 10) || 0;
+          const up = u.searchParams.get('up') || '';
+          let ip = '';
+          if (port > 0) {
+            const r = await egressViaProxy({ host: '127.0.0.1', port, scheme: 'http' }, { timeout: 8000 });
+            ip = r.ip || '';
+          } else if (up && /^[^\s:]+:\d+$/.test(up)) {
+            const i = up.lastIndexOf(':');
+            const r = await egressViaProxy({ host: up.slice(0, i), port: parseInt(up.slice(i + 1), 10), scheme: 'http' }, { timeout: 8000 });
+            ip = r.ip || '';
+          } else {
+            ip = await directEgressIp({ timeout: 6000 });
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ip: ip || '', ms: Date.now() - started }));
           return;
         }
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('not found');
       } catch (e) {
-        res.writeHead(500); res.end('error');
+        try { res.writeHead(500); res.end('error'); } catch (e2) {}
       }
     });
     srv.once('error', () => resolve(0));
@@ -770,6 +844,14 @@ async function initComponents() {
     }
   } catch (e) { logger.warn('代理池模板预置失败', { err: String(e) }); }
 
+  logger.info('浏览器环境指纹插件初始化完成', { dataDir, chromeVersion });
+}
+
+/**
+ * 后台初始化（v2.5.0）：内核恢复、地区补全、定时任务全部放到窗口显示之后执行。
+ * 旧实现 app.whenReady 里 await 完这些才 createWindow → 启动白屏等 2-5 秒。
+ */
+async function initBackground() {
   // v2.3.2（需求1）：启动时补全缺失地区的代理（异步，不阻塞启动）
   try {
     const poolData = settingsStore.read('proxypool', { proxies: [] });
@@ -849,8 +931,7 @@ async function initComponents() {
   } catch (e) {
     logger.warn('恢复内置代理内核失败', { err: String(e) });
   }
-
-  logger.info('浏览器环境指纹插件初始化完成', { dataDir, chromeVersion });
+  logger.info('后台初始化完成');
 }
 
 function createWindow() {
@@ -870,6 +951,7 @@ function createWindow() {
     alwaysOnTop: false,
     skipTaskbar: false,
     resizable: true,
+    show: false,
     icon: path.join(__dirname, '..', '..', 'app-icon.ico'),
     backgroundColor: theme === 'dark' ? '#1e1e2e' : '#f5f5f7',
     webPreferences: {
@@ -881,6 +963,8 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, '..', 'ui', 'index.html'));
+  // 等首帧就绪再显示，避免启动白屏闪烁
+  mainWindow.once('ready-to-show', () => { try { mainWindow.show(); } catch (e) {} });
 
   // 记忆窗口尺寸
   let resizeTimer = null;
@@ -895,6 +979,7 @@ function createWindow() {
   });
 
   mainWindow.on('close', (e) => {
+    if (forceQuit) return;
     e.preventDefault();
     mainWindow.hide();
     return false;
@@ -1075,24 +1160,30 @@ function runPowerShell(cmd, timeout) {
   });
 }
 
-/** 读取当前系统代理设置 */
-function readSystemProxy() {
+/** 读取当前系统代理设置（v2.5.0：改用 reg.exe + 5s 缓存，不再每次同步拉起 PowerShell 阻塞主进程） */
+let sysProxyCache = { at: 0, val: null };
+function readSystemProxy(force) {
+  const now = Date.now();
+  if (!force && sysProxyCache.val && now - sysProxyCache.at < 5000) return sysProxyCache.val;
+  let result = { enable: false, server: '', override: '' };
   try {
-    const out = runPowerShell(
-      '$c=Get-ItemProperty -Path "' + SYS_PROXY_KEY + '"; '
-      + '"E=" + $c.ProxyEnable; "S=" + $c.ProxyServer; "O=" + $c.ProxyOverride'
-    );
-    const e = /E=(\d*)/.exec(out);
-    const s = /S=(.*)/.exec(out);
-    const o = /O=(.*)/.exec(out);
-    return {
-      enable: e ? parseInt(e[1]) === 1 : false,
+    const { execFileSync } = require('child_process');
+    const out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'], {
+      encoding: 'utf8', windowsHide: true, timeout: 3000
+    });
+    const e = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/.exec(out);
+    const s = /ProxyServer\s+REG_SZ\s+(.*)/.exec(out);
+    const o = /ProxyOverride\s+REG_SZ\s+(.*)/.exec(out);
+    result = {
+      enable: e ? parseInt(e[1], 16) === 1 : false,
       server: s ? s[1].trim() : '',
       override: o ? o[1].trim() : ''
     };
   } catch (e) {
-    return { enable: false, server: '', override: '', error: String(e) };
+    result = { enable: false, server: '', override: '', error: String(e) };
   }
+  sysProxyCache = { at: now, val: result };
+  return result;
 }
 
 /** 设置 Windows 系统代理（enable=true 走 server；false 关闭） */
@@ -1107,6 +1198,7 @@ function writeSystemProxy(enable, server) {
       + WININET_REFRESH_PS;
   }
   runPowerShell(cmd);
+  sysProxyCache = { at: 0, val: null };
   return true;
 }
 
@@ -1291,69 +1383,107 @@ function setupIpc() {
 
   // 检测环境当前代理可用性（v2.2.8）：不启动浏览器也能检测环境代理是否可用
   // ---- 环境代理检测（以"出口 IP 取证"为准，不再只看 CONNECT 200）----
+  /**
+   * 环境代理状态检测（只读原则）：
+   *   - 可以建立"该环境自己的通道"（分配端口 + 设成用户选定的节点），
+   *   - 但**绝不自动切换节点/代理**。失败时返回 needFallback + 候选，由 UI 弹窗让用户确认。
+   */
+  async function inspectProfileProxy(profile, opts) {
+    const o = opts || {};
+    const px = profile.proxy || {};
+    if (!px.mode || px.mode === 'none') {
+      return { ok: true, mode: 'none', usable: null, proxy: null, detail: '直连模式（未使用代理）' };
+    }
+    const localIp = await getLocalPublicIp();
+
+    // ① 订阅环境但尚未建立 core 通道 → 建立通道（只设成用户选定的节点，失败不切换）
+    if ((!px.channel || px.channel.kind !== 'core') && channels.hasSubscription() && shouldUseCoreChannel(profile)) {
+      const entry = (px.pool && px.pool[0]) || null;
+      const hint = regionHintOf(profile);
+      const chOpts = {};
+      if (hint) chOpts.region = hint;
+      if (entry && entry.node) chOpts.node = entry.node;
+      const cr = await channels.ensureChannel(profile, chOpts);
+      if (cr.ok) {
+        const changed = !px.channel || px.channel.node !== cr.node || px.channel.egressIp !== cr.egressIp || px.channel.port !== cr.port;
+        profile.proxy.channel = {
+          kind: 'core', port: cr.port, localPort: cr.port,
+          node: cr.node, region: cr.region, egressIp: cr.egressIp,
+          updatedAt: new Date().toISOString()
+        };
+        if (!profile.proxy.mode || profile.proxy.mode === 'none') profile.proxy.mode = 'pool';
+        if (cr.region) applyRegionFingerprint(profile, cr.region);
+        if (changed) profiles._save();
+        return {
+          ok: true, mode: 'core', usable: true, egressIp: cr.egressIp, node: cr.node, region: cr.region,
+          proxy: { host: '127.0.0.1', port: cr.port, scheme: 'http', region: cr.region || '' },
+          localIp, detail: null
+        };
+      }
+      return {
+        ok: true, mode: 'core', usable: false, egressIp: null,
+        node: cr.failedNode || cr.node || (entry && entry.node) || '',
+        region: cr.region || hint || '',
+        proxy: cr.port ? { host: '127.0.0.1', port: cr.port, scheme: 'http', region: cr.region || '' } : null,
+        localIp, needFallback: !!cr.needFallback, failedNode: cr.failedNode || cr.node || '',
+        candidates: cr.candidates || [], directRejected: !!cr.directRejected,
+        detail: cr.error || '节点不可达（出口 IP 查询失败）'
+      };
+    }
+
+    // ② 已有内核通道 → 直接查该环境专属端口的出口 IP（只读，不改节点）
+    const ch = px.channel;
+    if (ch && ch.kind === 'core' && ch.port) {
+      if (!proxyCore || !proxyCore.running) {
+        const coreRes = await ensureCoreRunning().catch(() => ({ ok: false, error: '内置内核未运行' }));
+        if (!coreRes.ok) {
+          return {
+            ok: true, mode: 'core', usable: false, egressIp: null, node: ch.node || '', region: ch.region || '',
+            proxy: null, localIp, needFallback: true, failedNode: ch.node || '', candidates: [],
+            detail: coreRes.error || '内置内核未运行'
+          };
+        }
+      }
+      const ip = await proxyCore.egressIpViaPort(ch.port, o.timeout || 8000);
+      const usable = !!ip && ip !== localIp;
+      if (usable && ch.egressIp !== ip) { ch.egressIp = ip; profiles._save(); }
+      return {
+        ok: true, mode: 'core', usable, egressIp: ip || null, node: ch.node || '', region: ch.region || '',
+        proxy: { host: '127.0.0.1', port: ch.port, scheme: 'http', region: ch.region || '' },
+        localIp,
+        needFallback: !usable, failedNode: usable ? '' : (ch.node || ''),
+        directRejected: !!(ip && localIp && ip === localIp),
+        detail: usable ? null : (ip ? '出口 IP 与本机相同，代理未生效' : '节点不可达（出口 IP 查询失败）')
+      };
+    }
+
+    // ③ 明文代理 → 出口 IP 取证（只读，不自动救援换代理）
+    const target = getActiveProxy(profile);
+    if (!target || !target.host) return { ok: true, mode: px.mode, usable: null, proxy: null, detail: '尚未分配代理' };
+    const r = await egressViaProxy(target, { timeout: o.timeout || 8000 });
+    const usable = !!r.ip && r.ip !== localIp;
+    return {
+      ok: true, mode: target.mode, usable, egressIp: r.ip || null,
+      node: target.node || '', region: target.region || '',
+      proxy: { host: target.host, port: target.port, scheme: target.scheme, region: target.region },
+      localIp,
+      needFallback: !usable,
+      failedNode: usable ? '' : (target.node || (target.host + ':' + target.port)),
+      detail: usable ? null : (r.ip ? '出口 IP 与本机相同，代理未生效' : (r.error || '不可用'))
+    };
+  }
+
   ipcMain.handle('profiles:checkProxy', async (e, profileId) => {
     try {
       const profile = profiles.get(profileId);
       if (!profile) return { ok: false, error: '身份不存在' };
-      const px = profile.proxy || {};
-      if (!px.mode || px.mode === 'none') {
-        return { ok: true, mode: 'none', usable: null, proxy: null, detail: '直连模式（未使用代理）' };
-      }
-      const localIp = await getLocalPublicIp();
-      // 尚未建立通道（或通道还停在明文降级状态）但可用订阅 → 现场分配，
-      // 这样"检测 IP"看到的就是该环境真正会使用的独立 IP，而不是上一个降级代理。
-      if ((!px.channel || px.channel.kind !== 'core') && channels.hasSubscription() && shouldUseCoreChannel(profile)) {
-        const hint = regionHintOf(profile);
-        const cr = await channels.ensureChannel(profile, hint ? { region: hint } : {});
-        if (cr.ok) {
-          if (!profile.proxy.mode || profile.proxy.mode === 'none') profile.proxy.mode = 'pool';
-          if (cr.region) applyRegionFingerprint(profile, cr.region);
-          profiles._save();
-        }
-      }
-      // ① 已有内核通道 → 直接查该环境专属端口的出口 IP
-      const ch = px.channel;
-      if (ch && ch.kind === 'core' && ch.port && proxyCore && proxyCore.running) {
-        const ip = await proxyCore.egressIpViaPort(ch.port, 12000);
-        const usable = !!ip && ip !== localIp;
-        return {
-          ok: true, mode: 'core', usable, egressIp: ip || null, node: ch.node || '', region: ch.region || '',
-          proxy: { host: '127.0.0.1', port: ch.port, scheme: 'http', region: ch.region || '' },
-          localIp,
-          detail: usable ? null : (ip ? '出口 IP 与本机相同，代理未生效' : '节点不可达（出口 IP 查询失败）')
-        };
-      }
-      // ② 明文代理 → 出口 IP 取证
-      const target = getActiveProxy(profile);
-      if (!target || !target.host) return { ok: true, mode: px.mode, usable: null, proxy: null, detail: '尚未分配代理' };
-      const r = await egressViaProxy(target, { timeout: 10000 });
-      let usable = !!r.ip && r.ip !== localIp;
-      // 池内免费代理分钟级失效 → 当场换一个能用的，避免"池里写着可用、一检测就失败"
-      if (!usable && px.mode !== 'none') {
-        const rescued = await rescuePlainProxy(profile, localIp, 3);
-        if (rescued) {
-          return {
-            ok: true, mode: 'pool', usable: true, egressIp: rescued.egressIp,
-            node: rescued.name || (rescued.host + ':' + rescued.port), region: rescued.region || '',
-            proxy: { host: rescued.host, port: rescued.port, scheme: 'http', region: rescued.region || '' },
-            localIp, rescued: true,
-            detail: '原代理已失效（' + (r.error || '出口 IP 未变化') + '），已自动换用 ' + rescued.host + ':' + rescued.port
-          };
-        }
-      }
-      return {
-        ok: true, mode: target.mode, usable, egressIp: r.ip || null,
-        node: target.node || '', region: target.region || '',
-        proxy: { host: target.host, port: target.port, scheme: target.scheme, region: target.region },
-        localIp,
-        detail: usable ? null : (r.ip ? '出口 IP 与本机相同，代理未生效' : (r.error || '不可用')) + '。代理池里也没有可替换的可用代理，请重新同步或导入订阅节点。'
-      };
+      return await inspectProfileProxy(profile, { timeout: 8000 });
     } catch (err) {
       return { ok: false, error: String(err) };
     }
   });
 
-  // 批量检测所有环境（并发 3，避免同时几百个连接把网络打满）
+  // 批量检测所有环境（并发 3，只读检测：不会切换任何环境的节点/代理）
   ipcMain.handle('profiles:checkAllProxies', async () => {
     try {
       const list = profiles.list();
@@ -1363,8 +1493,7 @@ function setupIpc() {
         while (queue.length) {
           const p = queue.shift();
           try {
-            const r = await checkProxyForUi(p.id);
-            results[p.id] = r;
+            results[p.id] = await checkProxyForUi(p.id);
           } catch (e) {
             results[p.id] = { usable: false, detail: String(e) };
           }
@@ -1377,51 +1506,12 @@ function setupIpc() {
     }
   });
 
-  /** UI 用的单环境代理状态（内部复用 checkProxy 逻辑） */
+  /** UI 用的单环境代理状态（复用只读检测逻辑） */
   async function checkProxyForUi(profileId) {
     const profile = profiles.get(profileId);
     if (!profile) return { usable: false, detail: '身份不存在' };
-    const px = profile.proxy || {};
-    if (!px.mode || px.mode === 'none') return { mode: 'none', usable: null };
-    const localIp = await getLocalPublicIp();
-    if ((!px.channel || px.channel.kind !== 'core') && channels.hasSubscription() && shouldUseCoreChannel(profile)) {
-      const hint = regionHintOf(profile);
-      const cr = await channels.ensureChannel(profile, hint ? { region: hint } : {});
-      if (cr.ok) {
-        if (!profile.proxy.mode || profile.proxy.mode === 'none') profile.proxy.mode = 'pool';
-        if (cr.region) applyRegionFingerprint(profile, cr.region);
-        profiles._save();
-      }
-    }
-    const ch = px.channel;
-    if (ch && ch.kind === 'core' && ch.port && proxyCore && proxyCore.running) {
-      const ip = await proxyCore.egressIpViaPort(ch.port, 8000);
-      return {
-        mode: 'core', usable: !!ip && ip !== localIp, egressIp: ip || null,
-        host: '127.0.0.1', port: ch.port, node: ch.node || '', region: ch.region || '',
-        detail: !ip ? '节点不可达' : (ip === localIp ? '出口 IP 与本机相同' : null)
-      };
-    }
-    const target = getActiveProxy(profile);
-    if (!target || !target.host) return { mode: px.mode, usable: null, detail: '尚未分配代理' };
-    const r = await egressViaProxy(target, { timeout: 10000 });
-    const usable = !!r.ip && r.ip !== localIp;
-    // 批量检测时也做一次轻量救援（最多 2 个候选），但只在明确失效时
-    if (!usable && px.mode !== 'none') {
-      const rescued = await rescuePlainProxy(profile, localIp, 2);
-      if (rescued) {
-        return {
-          mode: 'pool', usable: true, egressIp: rescued.egressIp,
-          host: rescued.host, port: rescued.port, node: rescued.name || '', region: rescued.region || '',
-          rescued: true, detail: '原代理已失效，已自动换用 ' + rescued.host + ':' + rescued.port
-        };
-      }
-    }
-    return {
-      mode: target.mode, usable, egressIp: r.ip || null,
-      host: target.host, port: target.port, node: target.node || '', region: target.region || '',
-      detail: !r.ip ? (r.error || '不可用') : (r.ip === localIp ? '出口 IP 与本机相同' : null)
-    };
+    const r = await inspectProfileProxy(profile, { timeout: 6000 });
+    return Object.assign({}, r, { host: r.proxy ? r.proxy.host : '', port: r.proxy ? r.proxy.port : 0 });
   }
 
   // ---- 订阅节点清单（供环境单独选节点）----
@@ -1462,19 +1552,44 @@ function setupIpc() {
     }
   });
 
-  // ---- 为环境指定节点（热切换，改 IP 不用重启浏览器）----
+  /** 把用户选定/确认的订阅节点写回环境配置（后续启动固定用这个节点） */
+  function persistCorePick(profile, node, region) {
+    profile.proxy = profile.proxy || {};
+    profile.proxy.mode = 'pool';
+    profile.proxy.pinned = true;
+    const prev = (profile.proxy.pool && profile.proxy.pool[0]) || {};
+    const entry = Object.assign({}, prev, {
+      name: '订阅-' + node,
+      host: '127.0.0.1',
+      port: (proxyCore && proxyCore.mixedPort) || prev.port || 0,
+      scheme: 'http',
+      username: '', password: '',
+      source: 'subscription',
+      region: region || prev.region || '',
+      node,
+      rotate: false,
+      _testResult: 'ok'
+    });
+    delete entry._deadAt; delete entry._deadReason;
+    profile.proxy.pool = [entry];
+    profile.proxy.poolIndex = 0;
+  }
+
+  // ---- 为环境指定节点（用户明确操作；失败时返回候选，不自动换）----
   ipcMain.handle('profiles:setNode', async (e, profileId, nodeName) => {
     try {
       const profile = profiles.get(profileId);
       if (!profile) return { ok: false, error: '身份不存在' };
       if (!nodeName) return { ok: false, error: '未指定节点' };
       const r = await channels.ensureChannel(profile, { node: nodeName });
-      if (!r.ok) return { ok: false, error: r.error };
-      profile.proxy.mode = 'pool';
-      profile.proxy.pinned = true;
-      if (profile.proxy.pool && profile.proxy.pool[0]) {
-        profile.proxy.pool[0].region = r.region;
+      if (!r.ok) {
+        return {
+          ok: false, error: r.error || '节点不可用',
+          needFallback: !!r.needFallback, failedNode: r.failedNode || nodeName,
+          candidates: r.candidates || [], directRejected: !!r.directRejected
+        };
       }
+      persistCorePick(profile, r.node, r.region);
       if (r.region) applyRegionFingerprint(profile, r.region);
       profiles._save();
 
@@ -1492,6 +1607,108 @@ function setupIpc() {
         ok: true, node: r.node, region: r.region, egressIp: verifiedIp || r.egressIp,
         restarted, fingerprintVerified, browserVerified: !!verifiedIp, profile: profiles._public(profile)
       };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  // ---- 降级候选：用户确认降级时列出可选节点/代理（不修改任何环境）----
+  ipcMain.handle('profiles:fallbackCandidates', async (e, profileId) => {
+    try {
+      const profile = profiles.get(profileId);
+      if (!profile) return { ok: false, error: '身份不存在' };
+      const px = profile.proxy || {};
+      const ch = px.channel || {};
+      const entry = (px.pool && px.pool[0]) || null;
+      // 订阅环境（core）→ 用内核探活列出节点
+      if (channels.hasSubscription() && (shouldUseCoreChannel(profile) || ch.kind === 'core')) {
+        const failed = ch.node || (entry && entry.node) || '';
+        const region = ch.region || (entry && entry.region) || '';
+        const list = await channels.fallbackCandidates(profile, failed, { region });
+        return { ok: true, kind: 'core', failedNode: failed, candidates: list };
+      }
+      // 明文代理 → 从代理池列出其它候选（做 TCP 探活排序，不含密码）
+      const poolData = settingsStore.read('proxypool', { proxies: [] });
+      const cur = ch.upstream || (px.fixed && px.fixed.host ? px.fixed : null) || entry || {};
+      const pool = (poolData.proxies || []).filter(p =>
+        p && p.host && p.port && !isCoreProxy(p) && !(p.host === cur.host && p.port === cur.port)
+      );
+      const ranked = pool.slice().sort((a, b) => {
+        const sa = (a._testResult === 'ok' ? 2 : 0) + (a._egressOk ? 1 : 0) - (a._failCount || 0);
+        const sb = (b._testResult === 'ok' ? 2 : 0) + (b._egressOk ? 1 : 0) - (b._failCount || 0);
+        return sb - sa;
+      }).slice(0, 24);
+      const net = require('net');
+      const probeTcp = (c) => new Promise((resolve) => {
+        const t0 = Date.now();
+        const sock = net.connect({ host: c.host, port: Number(c.port) });
+        let done = false;
+        const fin = (ok) => { if (done) return; done = true; try { sock.destroy(); } catch (e) {} resolve(ok ? Date.now() - t0 : -1); };
+        const timer = setTimeout(() => fin(false), 1500);
+        sock.on('connect', () => { clearTimeout(timer); fin(true); });
+        sock.on('error', () => { clearTimeout(timer); fin(false); });
+      });
+      const lat = await Promise.all(ranked.map(probeTcp));
+      const candidates = ranked.map((c, i) => ({
+        host: c.host, port: c.port, scheme: c.scheme || 'http',
+        name: c.name || (c.host + ':' + c.port), region: c.region || '',
+        source: c.source || 'ai', latency: lat[i]
+      })).sort((a, b) => ((a.latency < 0 ? 1 : 0) - (b.latency < 0 ? 1 : 0)) || (a.latency - b.latency)).slice(0, 12);
+      return { ok: true, kind: 'plain', failedNode: cur.host ? (cur.name || (cur.host + ':' + cur.port)) : '', candidates };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  // ---- 应用用户确认的降级目标（核心节点 或 代理池明文代理）----
+  ipcMain.handle('profiles:applyFallback', async (e, profileId, payload) => {
+    try {
+      const profile = profiles.get(profileId);
+      if (!profile) return { ok: false, error: '身份不存在' };
+      const p = payload || {};
+      if (p.kind === 'core') {
+        if (!p.node) return { ok: false, error: '未指定节点' };
+        const r = await channels.ensureChannel(profile, { node: p.node });
+        if (!r.ok) {
+          return { ok: false, error: r.error || '节点不可用', needFallback: !!r.needFallback, failedNode: r.failedNode || p.node, candidates: r.candidates || [] };
+        }
+        persistCorePick(profile, r.node, r.region);
+        if (r.region) applyRegionFingerprint(profile, r.region);
+        profiles._save();
+        let verifiedIp = '';
+        let restarted = false;
+        if (launcher.get(profileId)) {
+          const rr = await restartChrome(profile);
+          verifiedIp = rr.egressIp; restarted = rr.restarted;
+        }
+        return { ok: true, kind: 'core', node: r.node, region: r.region, egressIp: verifiedIp || r.egressIp, restarted, profile: profiles._public(profile) };
+      }
+      // 明文代理：按 host:port 回查代理池（不信任 UI 传来的凭据）
+      const host = String(p.host || '').trim();
+      const port = parseInt(p.port, 10) || 0;
+      if (!host || !port) return { ok: false, error: '未指定代理' };
+      const poolData = settingsStore.read('proxypool', { proxies: [] });
+      const cand = (poolData.proxies || []).find(x => x && x.host === host && x.port === port && !isCoreProxy(x));
+      if (!cand) return { ok: false, error: '代理池中找不到该代理，可能已被同步移除' };
+      profile.proxy = profile.proxy || {};
+      profile.proxy.mode = 'pool';
+      profile.proxy.pinned = true;
+      profile.proxy.fixed = { scheme: 'http', host: '', port: 0, username: '', password: '' };
+      const entry = Object.assign({}, cand);
+      delete entry._deadAt; delete entry._deadReason;
+      profile.proxy.pool = [entry];
+      profile.proxy.poolIndex = 0;
+      profile.proxy.channel = null;
+      profiles._save();
+      const prep = await prepareProxy(profile);
+      if (!prep.ok) return { ok: false, error: prep.error, needFallback: !!prep.needFallback, candidates: prep.candidates || [], profile: profiles._public(profile) };
+      let verifiedIp = '';
+      let restarted = false;
+      if (launcher.get(profileId)) {
+        const rr = await restartChrome(profile);
+        verifiedIp = rr.egressIp; restarted = rr.restarted;
+      }
+      return { ok: true, kind: 'plain', node: prep.node, region: prep.region || '', egressIp: verifiedIp || prep.egressIp, restarted, profile: profiles._public(profile) };
     } catch (err) {
       return { ok: false, error: String(err) };
     }
@@ -1601,6 +1818,16 @@ function setupIpc() {
         if (res.ok) {
           // 不改写 mode/pinned：用户选的就是"订阅节点环境"，改写会把 isCoreProxy 判断弄坏
           if (!profile.proxy.mode || profile.proxy.mode === 'none') profile.proxy.mode = 'pool';
+          // 如果环境原本锁定的是具体节点，换 IP 后同步更新锁定节点（否则下次启动又回到旧节点）
+          const e0 = profile.proxy.pool && profile.proxy.pool[0];
+          if (e0 && (e0.node || profile.proxy.pinned)) {
+            e0.node = res.node; e0.region = res.region || e0.region || '';
+            e0.name = '订阅-' + res.node;
+            e0.host = '127.0.0.1';
+            e0.port = (proxyCore && proxyCore.mixedPort) || e0.port;
+            e0.scheme = 'http'; e0.source = 'subscription'; e0.username = ''; e0.password = '';
+            delete e0._deadAt; delete e0._deadReason;
+          }
           if (res.region) applyRegionFingerprint(profile, res.region);
           profiles._save();
           let browserIp = '';
@@ -1680,14 +1907,29 @@ function setupIpc() {
       const existing = launcher.get(profileId);
       if (existing) return { ok: true, alreadyRunning: true, port: existing.port, activeProxy: getActiveProxy(profile) };
 
+      // 本机 IP 查询与代理准备并行（共享缓存 + 并发去重）
+      const localIpPromise = getLocalPublicIp().catch(() => '');
+
       // ---------- 1. 准备代理通道 ----------
       const prepared = await prepareProxy(profile);
       if (!prepared.ok) {
-        return { ok: false, error: prepared.error, needSubscription: !!prepared.needSubscription };
+        return {
+          ok: false, error: prepared.error, needSubscription: !!prepared.needSubscription,
+          hint: prepared.hint || '', needFallback: !!prepared.needFallback,
+          failedNode: prepared.failedNode || '', candidates: prepared.candidates || [],
+          directRejected: !!prepared.directRejected
+        };
       }
       profiles._save();
 
-      // ---------- 2. 启动浏览器 ----------
+      // 安全护栏（v2.5.0）：只要用了代理，就必须真的带上了 --proxy-server，
+      // 否则宁可直接报错，也不允许浏览器以"直连"方式启动（那等于暴露真实 IP）。
+      const proxyArg = buildProxyArg(profile);
+      if (prepared.expectProxy && !proxyArg) {
+        return { ok: false, error: '代理配置缺失：无法生成浏览器代理参数，已拒绝以直连方式启动（避免真实 IP 泄漏）。请重新选择代理或节点。' };
+      }
+
+      // ---------- 2. 启动浏览器（检测页在指纹注入前只显示占位，不加载外部资源 → reload 注入极快）----------
       const launchOpts = Object.assign({}, opts || {});
       launchOpts.url = (opts && opts.url) ? opts.url : getFpPanelUrl(profile);
       // 独立窗口模式（设置项）：--app 启动 → 无地址栏/标签栏，像独立 App
@@ -1695,23 +1937,40 @@ function setupIpc() {
         launchOpts.appMode = settingsStore.read('settings', {}).appMode === true;
       }
 
+      const tLaunch = Date.now();
       const result = await launcher.launch(profile, launchOpts);
+      const tCdp = Date.now();
       await cdp.connect(result.port, profile);
+      const tConn = Date.now();
       profile.lastUsedAt = new Date().toISOString();
       profiles._save();
+      logger.info('浏览器已启动（隔离数据目录 + 代理参数）', { profileId, port: result.port, proxyArg: proxyArg || '(直连)', launchMs: tCdp - tLaunch, connectMs: tConn - tCdp });
 
-      // ---------- 3. 联网 + 出口 IP 双重取证（先做：它会导航，页面顺便变成最新文档）----------
-      // 只要用户配了代理，就必须证明"浏览器出口 IP ≠ 本机真实 IP"，否则一律失败并关闭浏览器，
-      // 绝不允许"看起来启动成功、实际暴露真实 IP"的情况。
-      let browserIp = await cdp.getEgressIp(result.port, 12000).catch(() => '');
-      let netCheck = browserIp
-        ? { ok: true, detail: '出口 IP ' + browserIp }
-        : await cdp.checkNetwork(result.port, 12000, 'https://' + NET_TEST_HOST + '/').catch(() => ({ ok: false, detail: '检测异常' }));
+      // ---------- 3. 联网 + 出口 IP + 指纹 + 外网可达性（v2.5.0：并行 + 页面内 fetch，不再整页来回跳转）----------
+      // 只要用户配了代理，就必须证明"浏览器出口 IP ≠ 本机真实 IP"，否则一律失败并关闭浏览器。
+      await sleep(30);
+      const oldExpect = (profile.proxy && profile.proxy.channel && profile.proxy.channel.egressIp) || '';
+      const [fastIp, verifyResult, fastExternal] = await Promise.all([
+        cdp.getEgressIpFast(result.port, 4500).catch(() => ''),
+        cdp.verifyFingerprint(result.port, profile, { skipWait: true }).catch(() => null),
+        cdp.checkExternalFast(result.port, 'https://www.google.com/generate_204', 3000).catch(() => null)
+      ]);
+      let browserIp = fastIp || '';
+      let netCheck = null;
+      let navigatedAway = false;
+      if (!browserIp) {
+        // 兜底：页面内 fetch 失败（CORS/受限网络）→ 回退旧的整页导航取证
+        browserIp = await cdp.getEgressIp(result.port, 6000).catch(() => '');
+        navigatedAway = true;
+        netCheck = browserIp
+          ? { ok: true, detail: '出口 IP ' + browserIp }
+          : await cdp.checkNetwork(result.port, 6000, 'https://' + NET_TEST_HOST + '/').catch(() => ({ ok: false, detail: '检测异常' }));
+      } else {
+        netCheck = { ok: true, detail: '出口 IP ' + browserIp };
+      }
+      logger.info('启动取证结果', { profileId, fastIp: !!fastIp, verify: verifyResult ? verifyResult.matched : null, external: fastExternal ? fastExternal.ok : null });
 
-      // ---------- 4. 指纹校验（页面刚刚被导航刷新过 → 跳过固定 2s 等待，省约 1.7s）----------
-      const verifyResult = await cdp.verifyFingerprint(result.port, profile, { skipWait: !!(browserIp || netCheck.ok) }).catch(() => null);
-
-      const localIp = await getLocalPublicIp();
+      const localIp = await localIpPromise;
       let proxyWarning = prepared.warning || null;
 
       if (prepared.expectProxy) {
@@ -1719,7 +1978,7 @@ function setupIpc() {
           try { cdp.disconnect(profileId); } catch (e2) {}
           try { launcher.close(profileId); } catch (e2) {}
           const hint = prepared.kind === 'core'
-            ? '节点「' + (prepared.node || '') + '」当前无法访问网络。请点环境卡上的「换 IP」换一个节点，或重新导入订阅。'
+            ? '节点「' + (prepared.node || '') + '」当前无法访问网络。请选择其他节点，或重新导入订阅。'
             : '代理「' + (prepared.node || '') + '」无法转发 HTTPS 请求。请更换代理或导入订阅节点。';
           return { ok: false, error: '代理未生效：浏览器无法访问外网（' + (netCheck.detail || '未知原因') + '）。' + hint };
         }
@@ -1732,11 +1991,9 @@ function setupIpc() {
               '请检查代理是否失效/是否透明代理，或改用订阅节点。'
           };
         }
-        // v2.4.6：期望出口 IP 兜底校验。
-        // 旧实现"不一致"只记 warning，而本机 IP 常常取不到（国外 IP 服务在受限网络里全失败）
-        // → 两道校验同时失效 → 用户看到"启动成功"但检测页是真实 IP。这里补上强提示。
+        // v2.4.6：期望出口 IP 兜底校验（不一致时用快速方式复测，不再整页导航）
         if (prepared.egressIp && browserIp !== prepared.egressIp) {
-          const again = await cdp.getEgressIp(result.port, 10000).catch(() => '');
+          const again = await cdp.getEgressIpFast(result.port, 5000).catch(() => '');
           if (!again || again !== prepared.egressIp) {
             const nodeName = (profile.proxy && profile.proxy.channel && profile.proxy.channel.node) || prepared.node || '';
             proxyWarning = (proxyWarning ? proxyWarning + '；' : '') +
@@ -1759,20 +2016,19 @@ function setupIpc() {
         profiles._save();
       }
 
-      // ---------- 5. 外网（翻墙）可达性 ----------
-      let externalCheck = null;
-      if (browserIp) {
-        externalCheck = await cdp.checkNetwork(result.port, 12000, 'https://www.google.com/').catch(() => ({ ok: false, detail: '检测异常' }));
-        if (!externalCheck.ok && prepared.expectProxy) {
-          proxyWarning = (proxyWarning ? proxyWarning + '；' : '') +
-            (prepared.kind === 'core'
-              ? '当前节点无法访问 Google/ChatGPT，建议点「换 IP」切换到其他节点'
-              : '⚠️ 当前代理只能访问普通网站、无法访问 Google/ChatGPT（免费代理普遍如此），请导入订阅节点');
-        }
+      // ---------- 4. 外网（翻墙）可达性：单次快速探测（最多 3s），不阻塞启动 ----------
+      let externalCheck = fastExternal || { ok: false, detail: '检测超时' };
+      if (browserIp && !externalCheck.ok && prepared.expectProxy) {
+        proxyWarning = (proxyWarning ? proxyWarning + '；' : '') +
+          (prepared.kind === 'core'
+            ? '当前节点可能无法访问 Google/ChatGPT（或网络较慢），可在检测页查看各站点实测结果，必要时点「换 IP」切换节点'
+            : '⚠️ 当前代理可能只能访问普通网站、无法访问 Google/ChatGPT（免费代理普遍如此），请导入订阅节点');
       }
 
-      // ---------- 6. 回到检测面板（带真实出口 IP 供对比）----------
-      await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
+      // ---------- 5. 检测页：快速取证未离开页面 → 无需重新导航；只有走过兜底导航、或代理期望 IP 变化才刷新 ----------
+      if (navigatedAway || (prepared.expectProxy && browserIp && browserIp !== oldExpect)) {
+        await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
+      }
 
       logger.info('环境启动完成', {
         profileId, port: result.port, kind: prepared.kind, node: prepared.node,
@@ -1882,22 +2138,27 @@ function setupIpc() {
   // 热切换环境（不重启 Chrome，CDP 重新注入）
   ipcMain.handle('chrome:switchEnv', async (e, profileId) => {
     try {
+      const profile = profiles.get(profileId);
+      if (!profile) return { ok: false, error: '身份不存在' };
+      // 先确认代理通道可用（失败直接返回候选，不浪费指纹/浏览器启动；也不自动切换节点）
+      let prep = null;
+      if (profile.proxy && profile.proxy.mode !== 'none') {
+        prep = await prepareProxy(profile);
+        if (!prep.ok) {
+          return {
+            ok: false, error: prep.error, needSubscription: !!prep.needSubscription,
+            needFallback: !!prep.needFallback, failedNode: prep.failedNode || '',
+            candidates: prep.candidates || [], directRejected: !!prep.directRejected
+          };
+        }
+        profiles._save();
+      }
+
       // 重新生成指纹（换机器码/Canvas/WebGL 等，保证与所有其他环境不重复）
       const existing = new Set(profiles.data.profiles.filter(p => p.id !== profileId).map(p => p.machineId));
       let p;
       let attempts = 0;
       do { p = profiles.regenerate(profileId); attempts++; } while (existing.has(p.machineId) && attempts < 10);
-      const profile = profiles.get(profileId);
-
-      // 代理通道：保证存在且可用（换环境不改 IP，IP 由通道节点决定）
-      let prep = null;
-      if (profile.proxy && profile.proxy.mode !== 'none') {
-        prep = await prepareProxy(profile);
-        if (!prep.ok) {
-          return { ok: false, error: prep.error, needSubscription: !!prep.needSubscription };
-        }
-        profiles._save();
-      }
 
       // 代理地区决定时区（保持 IP 与时间一致）
       const ch = profile.proxy && profile.proxy.channel;
@@ -1908,12 +2169,11 @@ function setupIpc() {
 
       const inst = launcher.get(profileId);
       if (inst) {
-        // 热切换：不关 Chrome，重新连接 CDP 注入新指纹
+        // 热切换：不关 Chrome，重新连接 CDP 注入新指纹（connect 会 reload 当前检测页）
         cdp.disconnect(profileId);
-        await new Promise(r => setTimeout(r, 500));
+        await sleep(60);
         await cdp.connect(inst.port, profile);
-        const verify = await cdp.verifyFingerprint(inst.port, profile).catch(() => null);
-        await cdp.navigateTo(inst.port, getFpPanelUrl(profile)).catch(() => {});
+        const verify = await cdp.verifyFingerprint(inst.port, profile, { skipWait: true }).catch(() => null);
         return {
           ok: true, profile: profiles._public(profile), hotSwap: true,
           fingerprintVerified: verify ? verify.matched : false, verifyDetails: verify,
@@ -1922,17 +2182,21 @@ function setupIpc() {
         };
       }
 
-      // Chrome 未运行 → 直接启动（代理通道已就绪）
+      // Chrome 未运行 → 直接启动（代理通道已就绪；并行取证/校验，不来回导航）
       const launchOpts = browserLaunchOpts(profile);
       const result = await launcher.launch(profile, launchOpts);
       await cdp.connect(result.port, profile);
-      const verify = await cdp.verifyFingerprint(result.port, profile).catch(() => null);
-      const ip = await cdp.getEgressIp(result.port, 18000).catch(() => '');
+      await sleep(30);
+      const [verify, ipFast] = await Promise.all([
+        cdp.verifyFingerprint(result.port, profile, { skipWait: true }).catch(() => null),
+        cdp.getEgressIpFast(result.port, 6000).catch(() => '')
+      ]);
+      const ip = ipFast || await cdp.getEgressIp(result.port, 6000).catch(() => '');
       if (profile.proxy && profile.proxy.channel && ip) {
         profile.proxy.channel.egressIp = ip;
         profiles._save();
       }
-      await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
+      if (!ipFast) await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
       return {
         ok: true, profile: profiles._public(profile), hotSwap: false,
         fingerprintVerified: verify ? verify.matched : false, verifyDetails: verify,
@@ -1940,6 +2204,163 @@ function setupIpc() {
       };
     } catch (err) {
       return { ok: false, error: String(err) };
+    }
+  });
+
+  // ---- 版本号与自动更新（v2.5.0）----
+  function sendUpdateProgress(data) {
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:updateProgress', data);
+    } catch (e) {}
+  }
+
+  ipcMain.handle('app:version', () => ({
+    version: process.env.MIRAGE_APP_VERSION || app.getVersion(),
+    isPackaged: app.isPackaged,
+    portable: !!process.env.PORTABLE_EXECUTABLE_FILE,
+    repo: UPDATE_REPO,
+    electron: process.versions.electron || ''
+  }));
+
+  ipcMain.handle('app:checkUpdate', async () => {
+    try {
+      const currentVersion = process.env.MIRAGE_APP_VERSION || app.getVersion();
+      const opts = { currentVersion, repo: UPDATE_REPO, timeoutMs: 8000 };
+      if (process.env.MIRAGE_UPDATE_API_BASE) opts.apiBase = process.env.MIRAGE_UPDATE_API_BASE;
+      if (process.env.MIRAGE_UPDATE_RAW_BASE) opts.rawBase = process.env.MIRAGE_UPDATE_RAW_BASE;
+      if (process.env.MIRAGE_UPDATE_MIRROR_BASE !== undefined) opts.mirrorBase = process.env.MIRAGE_UPDATE_MIRROR_BASE;
+      const info = await updater.checkForUpdate(opts);
+      updateState.info = info;
+      if (!info.hasUpdate) updateState.prepared = null;
+      logger.info('[更新检查]', {
+        currentVersion, latestVersion: info.latestVersion, hasUpdate: info.hasUpdate, source: info.source,
+        error: info.ok ? undefined : info.error
+      });
+      return Object.assign({}, info, { currentVersion, repo: UPDATE_REPO });
+    } catch (e) {
+      return { ok: false, error: String(e && e.message || e), hasUpdate: false };
+    }
+  });
+
+  ipcMain.handle('app:downloadUpdate', async () => {
+    try {
+      const info = updateState.info;
+      if (!info || !info.hasUpdate || !info.latestVersion) {
+        return { ok: false, error: '没有可用的更新信息，请先检查更新' };
+      }
+      if (updateState.prepared) return { ok: true, alreadyPrepared: true, version: updateState.prepared.version };
+      const version = info.latestVersion;
+      const tmpRoot = path.join(app.getPath('temp'), 'mirage-update-' + version);
+      fs.mkdirSync(tmpRoot, { recursive: true });
+      const mirrors = ['https://gh-proxy.com/', 'https://ghfast.top/'];
+      let lastSent = 0;
+      const onProgress = (p) => {
+        const now = Date.now();
+        if (now - lastSent < 120 && p.percent < 100) return;
+        lastSent = now;
+        sendUpdateProgress({ phase: 'download', received: p.received, total: p.total, percent: p.percent, label: '正在下载新版本 v' + version + '…' });
+      };
+
+      const isPortable = !!process.env.PORTABLE_EXECUTABLE_FILE;
+      if (app.isPackaged) {
+        if (isPortable) {
+          // 便携版：下载 Portable 附件，重启时用脚本替换 exe
+          const assets = Array.isArray(info.assets) ? info.assets : [];
+          const asset = assets.find(a => /Portable.*\.exe$/i.test(a.name || '') && (a.name || '').includes(version)) || assets.find(a => /Portable.*\.exe$/i.test(a.name || ''));
+          const url = asset ? asset.browser_download_url : ('https://github.com/' + UPDATE_REPO + '/releases/download/v' + version + '/browser-env-fingerprint-Portable-' + version + '.exe');
+          const dest = path.join(tmpRoot, 'browser-env-fingerprint-Portable-' + version + '.exe');
+          await updater.downloadFile(url, dest, { timeoutMs: 600000, minBytes: 20 * 1024 * 1024, mirrors, onProgress });
+          updateState.prepared = { mode: 'portable', version, newExePath: dest, targetExePath: process.env.PORTABLE_EXECUTABLE_FILE };
+        } else {
+          // 安装版：下载 Setup 安装包，重启时静默安装（/S）并自动拉起新版本
+          const asset = updater.pickInstallerAsset(info, version);
+          const url = asset ? asset.browser_download_url : updater.installerDownloadUrl({ repo: UPDATE_REPO, version });
+          const dest = path.join(tmpRoot, 'browser-env-fingerprint-Setup-' + version + '.exe');
+          await updater.downloadFile(url, dest, { timeoutMs: 600000, minBytes: 20 * 1024 * 1024, mirrors, onProgress });
+          updateState.prepared = { mode: 'installer', version, installerPath: dest };
+        }
+      } else {
+        // 开发/源码运行：拉取仓库源码包并覆盖源码（保留用户数据/依赖）
+        sendUpdateProgress({ phase: 'download', percent: 0, label: '正在拉取仓库最新源码 v' + version + '…' });
+        const zipPath = path.join(tmpRoot, 'source-v' + version + '.zip');
+        const urls = [
+          'https://codeload.github.com/' + UPDATE_REPO + '/zip/refs/tags/v' + version,
+          'https://codeload.github.com/' + UPDATE_REPO + '/zip/refs/heads/main'
+        ];
+        let dlOk = false; let lastErr = null;
+        for (const u of urls) {
+          try {
+            await updater.downloadFile(u, zipPath, { timeoutMs: 180000, mirrors, onProgress });
+            dlOk = true; break;
+          } catch (e) { lastErr = e; }
+        }
+        if (!dlOk) return { ok: false, error: '源码包下载失败：' + String((lastErr && lastErr.message) || lastErr) };
+        sendUpdateProgress({ phase: 'extract', percent: 100, label: '正在解压并准备更新…' });
+        const appRoot = app.getAppPath();
+        const res = updater.prepareSourceUpdate({ zipPath, appRoot, stagingDir: path.join(tmpRoot, 'staging') });
+        if (!res.ok) return { ok: false, error: '更新包准备失败：' + (res.error || '未知错误') };
+        updateState.prepared = { mode: 'source', version, copied: res.copied };
+      }
+      logger.info('[更新下载] 更新包已准备就绪', { version, mode: updateState.prepared.mode });
+      sendUpdateProgress({ phase: 'ready', percent: 100, label: '更新已就绪，等待重启应用' });
+      return { ok: true, version, mode: updateState.prepared.mode };
+    } catch (e) {
+      logger.error('[更新下载] 失败', { err: String(e) });
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  });
+
+  ipcMain.handle('app:restartUpdate', async () => {
+    try {
+      const prep = updateState.prepared;
+      if (!prep) return { ok: false, error: '更新包尚未准备完成' };
+      const quitSoon = (fn) => {
+        setTimeout(() => {
+          try { fn(); } catch (e) { logger.error('[更新重启] 失败', { err: String(e) }); }
+          forceQuit = true;
+          app.quit();
+        }, 600);
+      };
+      if (prep.mode === 'installer') {
+        const scriptPath = path.join(path.dirname(prep.installerPath), 'apply-update.cmd');
+        updater.buildInstallerScript({
+          installerPath: prep.installerPath,
+          appExePath: process.execPath,
+          pid: process.pid,
+          scriptPath
+        });
+        updater.spawnInstallerScript(scriptPath);
+        logger.info('[更新重启] 已启动静默安装脚本', { version: prep.version, scriptPath });
+        quitSoon(() => {});
+        return { ok: true, mode: 'installer' };
+      }
+      if (prep.mode === 'portable') {
+        const scriptPath = path.join(path.dirname(prep.newExePath), 'apply-portable-update.cmd');
+        const q = (s) => '"' + String(s).replace(/%/g, '%%') + '"';
+        const lines = [
+          '@echo off', 'chcp 65001 >nul', 'setlocal',
+          ':waitloop',
+          'tasklist /FI "PID eq ' + process.pid + '" 2>nul | find "' + process.pid + '" >nul',
+          'if errorlevel 1 goto :swap',
+          'timeout /t 1 /nobreak >nul 2>nul || ping -n 2 127.0.0.1 >nul',
+          'goto :waitloop',
+          ':swap',
+          'copy /Y ' + q(prep.newExePath) + ' ' + q(prep.targetExePath) + ' >nul',
+          'start "" ' + q(prep.targetExePath),
+          '(goto) 2>nul & del "%~f0"', 'exit /b 0', ''
+        ];
+        fs.writeFileSync(scriptPath, lines.join('\r\n'), 'utf8');
+        updater.spawnInstallerScript(scriptPath);
+        logger.info('[更新重启] 已启动便携版替换脚本', { version: prep.version, scriptPath });
+        quitSoon(() => {});
+        return { ok: true, mode: 'portable' };
+      }
+      // 源码模式：源码已覆盖，重启应用即可
+      logger.info('[更新重启] 源码已更新，重启应用', { version: prep.version, copied: prep.copied });
+      quitSoon(() => { app.relaunch(); });
+      return { ok: true, mode: 'source' };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
     }
   });
 
@@ -2244,7 +2665,7 @@ function setupIpc() {
     const pool = poolData.proxies || [];
     const added = [];
 
-    // 1) 明文节点：Chrome 可直连
+    // 1) 明文节点：Chrome 可直连（按 host:port 去重，重复导入只更新）
     for (const n of plain) {
       const entry = {
         name: '订阅-' + (n.name || (n.server + ':' + n.port)),
@@ -2252,12 +2673,16 @@ function setupIpc() {
         username: '', password: '', note: '订阅节点 ' + n.type,
         source: 'subscription', region: n.region || '订阅', rotate: true, _testResult: 'unknown'
       };
-      if (!pool.some(p => p.host === entry.host && p.port === entry.port)) { pool.push(entry); added.push(entry); }
+      const old = pool.find(p => p.host === entry.host && p.port === entry.port);
+      if (old) Object.assign(old, entry);
+      else { pool.push(entry); added.push(entry); }
     }
 
     // 2) 加密节点：内置内核中转（关键：带上已有环境通道，避免导入后环境端口消失）
     let mixedPort = 0;
     let coreStarted = false;
+    let nodeEntries = 0;
+    let updatedCount = 0;
     if (encrypted.length > 0 || /proxies\s*:/.test(kernelConfig)) {
       if (!proxyCore.isBinaryReady()) {
         const dl = await proxyCore.downloadBinary((recv, total) => {
@@ -2275,23 +2700,61 @@ function setupIpc() {
         fs.writeFileSync(path.join(proxyCore.workDir, 'subscription.yaml'), kernelConfig, 'utf8');
       } catch (e) { logger.warn('保存订阅配置失败', { err: String(e) }); }
 
-      // 生成"内核中转"代理条目（自动选择 + 按地区各一条）
+      const PSEUDO_RE = /剩余流量|距离下次|套餐到期|到期时间|重置|官网|订阅|流量|过期|expire|traffic/i;
+      const coreNodeNames = (proxyCore.getNodes() || []).filter(n => n && !PSEUDO_RE.test(n));
+      const nodeSet = new Set(coreNodeNames);
+
+      // 2.1) 每个节点一条独立代理（v2.5.0 修复"识别出全部节点、导入后只剩几条"）：
+      //      旧实现只生成「自动选择 + 每地区一条」，N 个节点被折叠成几条，
+      //      用户选不到具体节点。现在逐节点入库，环境可直接锁定到某个节点。
+      for (const nodeName of coreNodeNames) {
+        const region = regionFromName(nodeName) || '';
+        const entry = {
+          name: '订阅-' + nodeName,
+          host: '127.0.0.1', port: mixedPort, scheme: 'http',
+          username: '', password: '',
+          note: '订阅节点' + (region ? '（' + region + '）' : ''),
+          source: 'subscription', region, node: nodeName,
+          rotate: false, _testResult: 'unknown'
+        };
+        const old = pool.find(p => p.source === 'subscription' && (p.host === '127.0.0.1' || p.host === 'localhost') && p.node === nodeName);
+        if (old) { Object.assign(old, entry); updatedCount++; }
+        else { pool.push(entry); added.push(entry); }
+        nodeEntries++;
+      }
+
+      // 清理订阅里已不存在的旧节点条目（避免选到已下线的节点）
+      const staleBefore = pool.length;
+      poolData.proxies = pool.filter(p => !(p.source === 'subscription' && p.node && !nodeSet.has(p.node) && (p.host === '127.0.0.1' || p.host === 'localhost')));
+      pool.length = 0;
+      for (const p of poolData.proxies) pool.push(p);
+      const removedStale = staleBefore - pool.length;
+      if (removedStale > 0) logger.info('清理已下线的订阅节点条目', { count: removedStale });
+
+      // 2.2) 自动选择条目（AI 自动模式 / 未指定节点的环境用）
       const mainEntry = {
         name: '订阅-自动选择', host: '127.0.0.1', port: mixedPort, scheme: 'http',
         username: '', password: '', note: '内置内核中转（导入时自动分配节点给各环境）',
         source: 'subscription', region: '', rotate: true, _testResult: 'ok'
       };
-      if (!pool.some(p => p.host === '127.0.0.1' && p.port === mixedPort && !p.region)) { pool.push(mainEntry); added.push(mainEntry); }
-      const regions = [...new Set((core.nodes || []).map(n => regionFromName(n)).filter(Boolean))];
+      const oldMain = pool.find(p => p.host === '127.0.0.1' && !p.region && !p.node);
+      if (oldMain) { Object.assign(oldMain, mainEntry); updatedCount++; }
+      else { pool.push(mainEntry); added.push(mainEntry); }
+
+      // 2.3) 按地区聚合条目（兼容"按地区选代理"的旧用法）
+      const regions = [...new Set(coreNodeNames.map(n => regionFromName(n)).filter(Boolean))];
       for (const region of regions) {
         const short = region.split('-')[1] || region;
         const entry = {
           name: '订阅-' + short, host: '127.0.0.1', port: mixedPort, scheme: 'http',
-          username: '', password: '', note: '内置内核中转（' + region + '）',
+          username: '', password: '', note: '内置内核中转（' + region + ' 自动分配）',
           source: 'subscription', region, rotate: true, _testResult: 'ok'
         };
-        if (!pool.some(p => p.host === '127.0.0.1' && p.port === mixedPort && p.region === region)) { pool.push(entry); added.push(entry); }
+        const old = pool.find(p => p.host === '127.0.0.1' && p.region === region && !p.node);
+        if (old) { Object.assign(old, entry); updatedCount++; }
+        else { pool.push(entry); added.push(entry); }
       }
+      poolData.proxies = pool;
     }
 
     settingsStore.write('proxypool', poolData);
@@ -2322,14 +2785,18 @@ function setupIpc() {
 
     logger.info('订阅导入完成', {
       totalNodes: parsed.nodes.length, plain: plain.length, encrypted: encrypted.length,
-      added: added.length, mixedPort, egressIp, coreNodes: (proxyCore.getNodes() || []).length
+      nodeEntries, updated: updatedCount, added: added.length, mixedPort, egressIp,
+      coreNodes: (proxyCore.getNodes() || []).length
     });
 
+    const coreNodeCount = (proxyCore.getNodes() || []).filter(n => n && !/剩余流量|距离下次|套餐到期|到期时间|重置|官网|订阅|流量|过期|expire|traffic/i.test(n)).length;
     return {
       ok: true,
       totalNodes: parsed.nodes.length,
       plainCount: plain.length,
       encryptedCount: encrypted.length,
+      nodeEntries,
+      updatedCount,
       added: added.length,
       mixedPort,
       coreStarted,
@@ -2337,8 +2804,8 @@ function setupIpc() {
       egressIp,
       nodesReachable,
       warning: nodesReachable
-        ? '内置代理内核已就绪（' + (proxyCore.getNodes() || []).length + ' 个节点，出口 IP ' + egressIp + '）。现在给每个环境分配节点即可获得独立 IP。'
-        : '⚠️ 节点已导入，但当前节点出口 IP 查询失败（部分节点被墙/失效）。请到环境里点「换 IP」切换节点。'
+        ? '已导入 ' + coreNodeCount + ' 个订阅节点（全部逐节点入库，可在新建环境/选节点时直接指定）。内置内核已就绪，出口 IP ' + egressIp + '。'
+        : '⚠️ 已导入 ' + coreNodeCount + ' 个节点（全部逐节点入库），但当前节点出口 IP 查询失败（部分节点被墙/失效）。请启动环境后按提示选择可用节点。'
     };
   }
 
@@ -2371,10 +2838,17 @@ function setupIpc() {
 
   // ---- 内置代理内核管理 IPC（v2.3.0）----
   // 内核状态
-  ipcMain.handle('proxypool:coreStatus', async () => {
+  ipcMain.handle('proxypool:coreStatus', async (e, opts) => {
     let egressIp = '';
-    if (proxyCore && proxyCore.running && proxyCore.mixedPort > 0) {
-      egressIp = await proxyCore.currentEgressIp();
+    const running = !!(proxyCore && proxyCore.running && proxyCore.mixedPort > 0);
+    const force = !!(opts && opts.force);
+    if (running) {
+      const fresh = coreEgressCache.ip && coreEgressCache.port === proxyCore.mixedPort && (Date.now() - coreEgressCache.at < 60 * 1000);
+      if (!force && fresh) egressIp = coreEgressCache.ip;
+      else {
+        egressIp = await proxyCore.currentEgressIp();
+        if (egressIp) coreEgressCache = { ip: egressIp, at: Date.now(), port: proxyCore.mixedPort };
+      }
     }
     return {
       binaryReady: proxyCore ? proxyCore.isBinaryReady() : false,
@@ -2762,10 +3236,31 @@ app.whenReady().then(async () => {
     createWindow();
     createTray();
     logger.info('浏览器环境指纹插件启动');
+    // 重型初始化不阻塞窗口显示
+    setTimeout(() => { initBackground().catch(e => logger && logger.warn('后台初始化失败', { err: String(e) })); }, 50);
   } catch (err) {
     logger.error('初始化失败', { err: String(err) });
     createWindow();
   }
+});
+
+// GPU 进程反复崩溃 → 自动记录并下次启动降级为软件渲染（默认保持硬件加速，界面才流畅）
+let gpuCrashCount = 0;
+app.on('child-process-gone', (event, details) => {
+  try {
+    if (!details || details.type !== 'GPU') return;
+    if (details.reason === 'clean-exit') return;
+    gpuCrashCount++;
+    if (logger) logger.warn('GPU 进程异常退出', { reason: details.reason, exitCode: details.exitCode, count: gpuCrashCount });
+    if (gpuCrashCount >= 2 && settingsStore) {
+      const s = settingsStore.read('settings', {});
+      if (!s.disableGpu) {
+        s.disableGpu = true;
+        settingsStore.write('settings', s);
+        if (logger) logger.warn('GPU 连续异常，已设置下次启动禁用硬件加速（disableGpu=true）');
+      }
+    }
+  } catch (e) {}
 });
 
 app.on('window-all-closed', (e) => { e.preventDefault(); });

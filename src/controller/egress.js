@@ -300,6 +300,34 @@ function directEgressIp(opts) {
   });
 }
 
+// 本机真实公网 IP 缓存（10 分钟，带并发去重）：
+// 主进程启动校验、通道直连型节点判定都依赖它，旧实现两处各自查一次，
+// 首次启动时串行等两个 5s 超时是"启动慢"的来源之一。
+const localIpCache = { ip: '', at: 0, inflight: null };
+
+/**
+ * 带缓存的本机真实公网 IP（直连，无代理）
+ * @param {{timeout?:number, ttlMs?:number, force?:boolean}} opts
+ * @returns {Promise<string>} IPv4 或空字符串
+ */
+function localPublicIp(opts) {
+  const o = opts || {};
+  const ttl = o.ttlMs == null ? 10 * 60 * 1000 : o.ttlMs;
+  const now = Date.now();
+  if (!o.force && localIpCache.ip && now - localIpCache.at < ttl) return Promise.resolve(localIpCache.ip);
+  if (!o.force && localIpCache.inflight) return localIpCache.inflight;
+  const p = directEgressIp({ timeout: o.timeout || 5000 }).then((ip) => {
+    if (ip) { localIpCache.ip = ip; localIpCache.at = Date.now(); }
+    if (localIpCache.inflight === p) localIpCache.inflight = null;
+    return ip || '';
+  }).catch(() => {
+    if (localIpCache.inflight === p) localIpCache.inflight = null;
+    return '';
+  });
+  localIpCache.inflight = p;
+  return p;
+}
+
 /**
  * 统一出口 IP 查询（按代理协议自动选择实现）
  * @param {{scheme?:string,host:string,port:number,username?:string,password?:string}} proxy
@@ -337,5 +365,6 @@ module.exports = {
   egressViaSocks5,
   egressViaProxy,
   directEgressIp,
+  localPublicIp,
   socks5Connect
 };

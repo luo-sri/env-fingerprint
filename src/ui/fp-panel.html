@@ -3,123 +3,841 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>环境检测面板</title>
+<meta name="color-scheme" content="light dark">
+<title>浏览器环境指纹插件 · 环境检测</title>
 <style>
+/* ==================== 主题变量 ==================== */
 :root {
-  --bg: #f5f6f8; --card: #ffffff; --ink: #1a1d24; --dim: #6b7280;
-  --accent: #2563eb; --ok: #16a34a; --warn: #d97706; --fail: #dc2626;
-  --border: #e5e7eb; --mono: 'Consolas', 'Menlo', monospace;
+  color-scheme: light;
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --mono: 'Cascadia Mono', 'Consolas', 'SFMono-Regular', 'Menlo', 'Courier New', monospace;
+  --radius: 16px;
+  --bg: #eef2f8;
+  --bg-image: radial-gradient(900px 420px at 8% -6%, rgba(37,99,235,.10), transparent 60%), radial-gradient(800px 420px at 100% 0%, rgba(124,58,237,.10), transparent 55%);
+  --card: #ffffff;
+  --card-2: #f6f8fc;
+  --card-3: #eef2f9;
+  --ink: #0f172a;
+  --ink-2: #334155;
+  --dim: #64748b;
+  --faint: #94a3b8;
+  --border: #e3e8f0;
+  --border-strong: #c9d3e3;
+  --accent: #2563eb;
+  --accent-soft: rgba(37,99,235,.10);
+  --accent-2: #7c3aed;
+  --on-accent: #ffffff;
+  --ok: #15803d;
+  --ok-soft: rgba(22,163,74,.12);
+  --warn: #b45309;
+  --warn-soft: rgba(217,119,6,.13);
+  --fail: #dc2626;
+  --fail-soft: rgba(220,38,38,.11);
+  --skel-a: #e6ebf4;
+  --skel-b: #f6f9fd;
+  --shadow: 0 1px 2px rgba(15,23,42,.04), 0 10px 30px -18px rgba(15,23,42,.25);
+  --shadow-hover: 0 2px 6px rgba(15,23,42,.05), 0 18px 36px -18px rgba(15,23,42,.32);
+  --hero: linear-gradient(135deg, #1d4ed8 0%, #4338ca 48%, #7c3aed 100%);
+  --hero-shadow: 0 18px 40px -20px rgba(37,99,235,.65);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #111418; --card: #1a1e24; --ink: #e5e7eb; --dim: #9ca3af; --border: #2a3038; }
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0a0f1e;
+    --bg-image: radial-gradient(900px 420px at 8% -6%, rgba(59,130,246,.18), transparent 60%), radial-gradient(800px 420px at 100% 0%, rgba(139,92,246,.15), transparent 55%);
+    --card: #111a2f;
+    --card-2: #0e1628;
+    --card-3: #17223a;
+    --ink: #e8eefb;
+    --ink-2: #c7d2e5;
+    --dim: #8a99b5;
+    --faint: #64748b;
+    --border: #1e2b47;
+    --border-strong: #2d3d61;
+    --accent: #60a5fa;
+    --accent-soft: rgba(96,165,250,.14);
+    --accent-2: #a78bfa;
+    --on-accent: #081120;
+    --ok: #4ade80;
+    --ok-soft: rgba(74,222,128,.12);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251,191,36,.12);
+    --fail: #f87171;
+    --fail-soft: rgba(248,113,113,.12);
+    --skel-a: #1a2540;
+    --skel-b: #253355;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 12px 30px -18px rgba(0,0,0,.7);
+    --shadow-hover: 0 2px 6px rgba(0,0,0,.35), 0 20px 40px -18px rgba(0,0,0,.8);
+    --hero: linear-gradient(135deg, #1e3a8a 0%, #3730a3 48%, #5b21b6 100%);
+    --hero-shadow: 0 18px 40px -20px rgba(0,0,0,.8);
+  }
 }
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif; background: var(--bg); color: var(--ink); padding: 24px; min-height: 100vh; }
-.wrap { max-width: 1080px; margin: 0 auto; }
-header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
-header h1 { font-size: 22px; font-weight: 700; }
-.badge { font-size: 12px; padding: 4px 10px; border-radius: 20px; font-weight: 600; }
-.badge.ok { background: rgba(22,163,74,.15); color: var(--ok); }
-.badge.warn { background: rgba(217,119,6,.15); color: var(--warn); }
-.badge.fail { background: rgba(220,38,38,.15); color: var(--fail); }
-.badge.pending { background: rgba(107,114,128,.15); color: var(--dim); }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
-.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
-.card h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; color: var(--dim); text-transform: uppercase; letter-spacing: .5px; }
-.row { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; border-bottom: 1px dashed var(--border); font-size: 13px; gap: 12px; }
-.row:last-child { border-bottom: none; }
-.row .k { color: var(--dim); flex-shrink: 0; }
-.row .v { font-family: var(--mono); text-align: right; word-break: break-all; }
-.row .v.ip { font-size: 16px; font-weight: 700; color: var(--accent); }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-.dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.fail { background: var(--fail); }
-.hint { font-size: 11px; color: var(--dim); margin-top: 8px; }
-canvas { display: none; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0a0f1e;
+  --bg-image: radial-gradient(900px 420px at 8% -6%, rgba(59,130,246,.18), transparent 60%), radial-gradient(800px 420px at 100% 0%, rgba(139,92,246,.15), transparent 55%);
+  --card: #111a2f;
+  --card-2: #0e1628;
+  --card-3: #17223a;
+  --ink: #e8eefb;
+  --ink-2: #c7d2e5;
+  --dim: #8a99b5;
+  --faint: #64748b;
+  --border: #1e2b47;
+  --border-strong: #2d3d61;
+  --accent: #60a5fa;
+  --accent-soft: rgba(96,165,250,.14);
+  --accent-2: #a78bfa;
+  --on-accent: #081120;
+  --ok: #4ade80;
+  --ok-soft: rgba(74,222,128,.12);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251,191,36,.12);
+  --fail: #f87171;
+  --fail-soft: rgba(248,113,113,.12);
+  --skel-a: #1a2540;
+  --skel-b: #253355;
+  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 12px 30px -18px rgba(0,0,0,.7);
+  --shadow-hover: 0 2px 6px rgba(0,0,0,.35), 0 20px 40px -18px rgba(0,0,0,.8);
+  --hero: linear-gradient(135deg, #1e3a8a 0%, #3730a3 48%, #5b21b6 100%);
+  --hero-shadow: 0 18px 40px -20px rgba(0,0,0,.8);
+}
 
-/* 海外站点测速 */
+/* ==================== 基础 ==================== */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: 24px 20px 44px;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+  background-color: var(--bg);
+  background-image: var(--bg-image);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; }
+button { font-family: inherit; }
+
+.wrap { max-width: 1240px; margin: 0 auto; }
+
+/* ==================== 渐变头部 ==================== */
+.hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  padding: 22px 26px 18px;
+  margin-bottom: 18px;
+  color: #fff;
+  background: var(--hero);
+  box-shadow: var(--hero-shadow);
+}
+.hero::before, .hero::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.hero::before { width: 340px; height: 340px; right: -90px; top: -170px; background: radial-gradient(circle, rgba(255,255,255,.24), transparent 65%); }
+.hero::after { width: 260px; height: 260px; right: 150px; bottom: -190px; background: radial-gradient(circle, rgba(255,255,255,.15), transparent 65%); }
+.hero-main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.brand-mark {
+  width: 48px; height: 48px;
+  flex: none;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgba(255,255,255,.16);
+  border: 1px solid rgba(255,255,255,.26);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.25);
+}
+.brand-text { min-width: 0; }
+.brand-text h1 { margin: 0; font-size: 21px; font-weight: 750; letter-spacing: .4px; line-height: 1.25; }
+.brand-text p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: rgba(255,255,255,.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 64vw;
+}
+.hero-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ghost-btn {
+  width: 34px; height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.28);
+  background: rgba(255,255,255,.14);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background .15s ease, transform .15s ease;
+}
+.ghost-btn:hover { background: rgba(255,255,255,.26); transform: translateY(-1px); }
+.ghost-btn:active { transform: scale(.95); }
+.hero-meta {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(255,255,255,.13);
+  border: 1px solid rgba(255,255,255,.2);
+  color: rgba(255,255,255,.96);
+}
+.chip b { font-weight: 500; color: rgba(255,255,255,.72); flex: none; }
+.chip span {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+
+/* ==================== 徽标 / 按钮 ==================== */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  background: var(--card-3);
+  color: var(--dim);
+}
+.badge.ok { background: var(--ok-soft); color: var(--ok); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.fail { background: var(--fail-soft); color: var(--fail); }
+.hero .badge {
+  background: rgba(255,255,255,.18);
+  color: #fff;
+  border: 1px solid rgba(255,255,255,.28);
+  padding: 6px 13px;
+}
+.hero .badge.ok { background: rgba(34,197,94,.34); border-color: rgba(134,239,172,.6); }
+.hero .badge.warn { background: rgba(245,158,11,.36); border-color: rgba(253,224,71,.62); }
+.hero .badge.fail { background: rgba(239,68,68,.44); border-color: rgba(252,165,165,.68); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease, transform .1s ease;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.btn:active { transform: scale(.96); }
+.btn-ico { display: inline-block; font-size: 13px; line-height: 1; }
+.btn.spinning .btn-ico { animation: spin .8s linear infinite; }
+
+.pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  vertical-align: 1px;
+}
+
+/* ==================== 卡片网格 ==================== */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px 18px 15px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow);
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-hover);
+}
 .card.wide { grid-column: 1 / -1; }
-.verdict { font-size: 13px; font-weight: 600; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; }
-.verdict.ok { background: rgba(22,163,74,.12); color: var(--ok); }
-.verdict.warn { background: rgba(217,119,6,.12); color: var(--warn); }
-.verdict.fail { background: rgba(220,38,38,.12); color: var(--fail); }
-.verdict.pending { background: rgba(107,114,128,.12); color: var(--dim); }
-.sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
-.site { display: flex; align-items: center; gap: 8px; padding: 9px 11px; min-height: 38px; border: 1px solid var(--border); border-radius: 9px; font-size: 13px; background: color-mix(in srgb, var(--card) 88%, var(--bg)); }
-.site-name { flex: 1; font-weight: 600; }
-.site-ms { font-family: var(--mono); font-size: 11px; color: var(--dim); min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
-.site-open { font-size: 11px; color: var(--accent); text-decoration: none; border: 1px solid var(--accent); border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
-.site-open:hover { background: var(--accent); color: #fff; }
-.site.down { opacity: .55; }
-.site.down .site-open { border-color: var(--dim); color: var(--dim); }
-.mini-btn { font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--dim); cursor: pointer; margin-left: auto; }
-.mini-btn:hover { color: var(--accent); border-color: var(--accent); }
+.card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.card-icon {
+  width: 34px; height: 34px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  line-height: 1;
+  background: var(--accent-soft);
+}
+.ci-blue { background: rgba(37,99,235,.13); }
+.ci-violet { background: rgba(124,58,237,.13); }
+.ci-green { background: rgba(22,163,74,.13); }
+.ci-amber { background: rgba(217,119,6,.15); }
+.ci-rose { background: rgba(225,29,72,.12); }
+.ci-cyan { background: rgba(8,145,178,.14); }
+.ci-slate { background: rgba(100,116,139,.15); }
+.card-title { flex: 1; min-width: 0; }
+.card-title h2 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: .2px;
+  line-height: 1.35;
+  color: var(--ink);
+}
+.card-sub { margin: 1px 0 0; font-size: 11.5px; color: var(--dim); }
+.card-body { flex: 1 1 auto; min-width: 0; }
+.hint {
+  margin-top: 12px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--dim);
+}
+
+/* ==================== 键值行 ==================== */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 13px;
+}
+.row:first-child { padding-top: 2px; }
+.row:last-child { border-bottom: none; padding-bottom: 0; }
+.row.row-top { align-items: flex-start; }
+.row .k { flex: none; color: var(--dim); font-size: 12.5px; white-space: nowrap; }
+.row .k .k-host { margin-left: 4px; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+.row .v {
+  min-width: 0;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.hl { color: var(--accent); font-weight: 700; }
+.ip { font-family: var(--mono); font-size: 17px; font-weight: 700; letter-spacing: .2px; color: var(--accent); }
+.st-ok, .st-warn, .st-fail, .st-mute { font-family: var(--sans); font-weight: 600; }
+.st-ok { color: var(--ok); }
+.st-warn { color: var(--warn); }
+.st-fail { color: var(--fail); }
+.st-mute { color: var(--dim); }
+.ua { font-size: 11px; line-height: 1.55; color: var(--ink-2); word-break: break-all; }
+.tag-ch {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  vertical-align: 1px;
+}
+
+/* ==================== 状态点 / 加载动效 ==================== */
+.dot {
+  display: inline-block;
+  width: 8px; height: 8px;
+  flex: none;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: 1px;
+  background: var(--faint);
+}
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.dot.fail { background: var(--fail); box-shadow: 0 0 0 3px var(--fail-soft); }
+.dot.pending { background: var(--faint); animation: pulse 1.1s ease-in-out infinite; }
+@keyframes pulse {
+  0%, 100% { opacity: .35; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.spinner {
+  display: inline-block;
+  width: 13px; height: 13px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: spin .75s linear infinite;
+}
+.skel {
+  display: inline-block;
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--skel-a) 25%, var(--skel-b) 50%, var(--skel-a) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.25s linear infinite;
+  vertical-align: middle;
+}
+.skel-row { display: flex; align-items: center; justify-content: space-between; padding: 9px 0; }
+.skel-k { width: 76px; }
+.skel-v { width: 42%; }
+.skel-k.sm { width: 52px; }
+.skel-v.sm { width: 30%; }
+.skel-k.md { width: 64px; }
+.skel-v.md { width: 54%; }
+.ip-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 8px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+/* ==================== 结论条 ==================== */
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  background: var(--card-3);
+  color: var(--dim);
+}
+.verdict.ok { background: var(--ok-soft); color: var(--ok); border-color: rgba(22,163,74,.22); }
+.verdict.warn { background: var(--warn-soft); color: var(--warn); border-color: rgba(217,119,6,.24); }
+.verdict.fail { background: var(--fail-soft); color: var(--fail); border-color: rgba(220,38,38,.22); }
+.verdict.pending { background: var(--card-3); color: var(--dim); border-color: var(--border); }
+.verdict.pending::before {
+  content: '';
+  width: 12px; height: 12px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  opacity: .8;
+  animation: spin .7s linear infinite;
+}
+
+/* ==================== 站点列表 ==================== */
+.sites {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+.site {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  font-size: 13px;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease, opacity .2s ease;
+}
+.site:hover { border-color: var(--border-strong); box-shadow: var(--shadow); }
+.site.via-channel { border-color: var(--accent); background: var(--accent-soft); }
+.site.via-channel .site-ms { color: var(--accent); font-weight: 600; }
+.site.down { opacity: .6; }
+.site.down:hover { opacity: .88; }
+.site.down .site-ms { color: var(--fail); }
+.site-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.site-tag {
+  display: none;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  white-space: nowrap;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.site-tag.show { display: inline-block; }
+.site-ms {
+  flex: none;
+  min-width: 52px;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.site-open {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+.site-open:hover { background: var(--accent); color: var(--on-accent); }
+
+/* ==================== 图标（favicon + 降级徽标） ==================== */
+.fav {
+  position: relative;
+  width: 22px; height: 22px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: var(--card);
+  overflow: hidden;
+}
+.fav-img { display: block; width: 18px; height: 18px; object-fit: contain; border-radius: 4px; }
+.fav-badge {
+  display: none;
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  color: #fff;
+  background: var(--fav, #64748b);
+}
+.fav.is-fallback { background: transparent; overflow: visible; }
+.fav.is-fallback .fav-img { display: none; }
+.fav.is-fallback .fav-badge { display: inline-flex; }
+
+/* ==================== 快捷导航 ==================== */
+.quick-nav { display: flex; flex-direction: column; gap: 10px; }
+.qn-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color .16s ease, background .16s ease, transform .16s ease, box-shadow .16s ease;
+}
+.qn-item:hover {
+  border-color: var(--accent);
+  background: var(--card);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow);
+}
+.qn-item .fav {
+  width: 34px; height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+.qn-item .fav-img { width: 22px; height: 22px; }
+.qn-item .fav-badge { width: 26px; height: 26px; font-size: 13px; }
+.qn-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qn-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qn-domain {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qn-open {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+.qn-item:hover .qn-open { background: var(--accent); color: var(--on-accent); }
+
+/* ==================== 响应式 ==================== */
+@media (max-width: 720px) {
+  body { padding: 14px 12px 28px; }
+  .hero { padding: 18px 16px 15px; border-radius: 18px; }
+  .brand-mark { width: 42px; height: 42px; border-radius: 12px; }
+  .brand-text h1 { font-size: 18px; }
+  .brand-text p { max-width: 72vw; }
+  .grid { gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .card { padding: 15px 14px 13px; }
+  .chip span { max-width: 60vw; }
+  .sites { grid-template-columns: 1fr; }
+}
+@media (max-width: 380px) {
+  .grid { grid-template-columns: 1fr; }
+  .site-ms { min-width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
+  .card:hover, .qn-item:hover, .ghost-btn:hover { transform: none; }
+}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <h1>🌐 浏览器环境检测面板</h1>
-    <span class="badge pending" id="net-badge">检测中…</span>
+  <!-- ==================== 头部 ==================== -->
+  <header class="hero">
+    <div class="hero-main">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M3 12h18"></path>
+            <path d="M12 3c2.5 2.6 3.9 5.7 3.9 9s-1.4 6.4-3.9 9c-2.5-2.6-3.9-5.7-3.9-9S9.5 5.6 12 3z"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>浏览器环境检测面板</h1>
+          <p id="hero-sub">代理链路 · 出口 IP · 站点连通性 · 系统与指纹</p>
+        </div>
+      </div>
+      <div class="hero-actions">
+        <span class="badge pending" id="net-badge" role="status">检测中…</span>
+        <button type="button" class="ghost-btn" id="btn-theme" title="切换深色 / 浅色主题" aria-label="切换主题">🌙</button>
+      </div>
+    </div>
+    <div class="hero-meta" id="hero-meta"></div>
   </header>
 
-  <div class="grid">
-    <!-- 代理链路（一环境一独立通道） -->
-    <div class="card">
-      <h2>🔗 代理链路</h2>
-      <div id="link-card"></div>
+  <main class="grid">
+    <!-- ==================== 代理链路 ==================== -->
+    <section class="card" aria-labelledby="t-link">
+      <div class="card-head">
+        <div class="card-icon ci-blue" aria-hidden="true">🔗</div>
+        <div class="card-title">
+          <h2 id="t-link">代理链路</h2>
+          <p class="card-sub">本环境独立通道</p>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="link-card"></div>
+      </div>
       <div class="hint">每个环境使用独立内核入站端口 + 独立节点，互不影响</div>
-    </div>
+    </section>
 
-    <!-- 出口 IP -->
-    <div class="card">
-      <h2>🌍 出口 IP</h2>
-      <div id="ip-card">
-        <div class="row"><span class="k">状态</span><span class="v"><span class="dot pending"></span>检测中…</span></div>
+    <!-- ==================== 出口 IP ==================== -->
+    <section class="card" aria-labelledby="t-ip">
+      <div class="card-head">
+        <div class="card-icon ci-green" aria-hidden="true">🌍</div>
+        <div class="card-title">
+          <h2 id="t-ip">出口 IP</h2>
+          <p class="card-sub">公网可见地址 · 归属地</p>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="ip-card">
+          <div class="ip-loading"><span class="spinner"></span>正在并行获取出口 IP…</div>
+          <div class="skel-row"><span class="skel skel-k"></span><span class="skel skel-v"></span></div>
+          <div class="skel-row"><span class="skel skel-k sm"></span><span class="skel skel-v sm"></span></div>
+          <div class="skel-row"><span class="skel skel-k md"></span><span class="skel skel-v md"></span></div>
+        </div>
       </div>
       <div class="hint">通过代理出口访问公网获取，反映网站看到的真实 IP</div>
-    </div>
+    </section>
 
-    <!-- 海外站点连通性 + 快捷访问 -->
-    <div class="card wide">
-      <h2>🚀 海外站点连通性（实时测速） <button id="btn-retest" class="mini-btn">重测</button></h2>
-      <div id="net-verdict" class="verdict pending">正在检测这 10 个站点…</div>
-      <div id="sites" class="sites"></div>
-      <div class="hint">点「打开」直接在新标签页访问；灰色=不可达。测速为该环境经代理访问的真实往返时间。</div>
-    </div>
-
-    <!-- 网络可用性（原始三项，保留兼容） -->
-    <div class="card">
-      <h2>🔒 网络可用性</h2>
-      <div id="net-card">
-        <div class="row"><span class="k">状态</span><span class="v">检测中…</span></div>
+    <!-- ==================== 快捷导航 ==================== -->
+    <section class="card" aria-labelledby="t-qn">
+      <div class="card-head">
+        <div class="card-icon ci-violet" aria-hidden="true">🧭</div>
+        <div class="card-title">
+          <h2 id="t-qn">快捷导航</h2>
+          <p class="card-sub">常用入口 · 点击直达</p>
+        </div>
       </div>
-    </div>
+      <div class="card-body">
+        <div id="quick-nav" class="quick-nav"></div>
+      </div>
+      <div class="hint">纯快捷导航入口，不计入海外站点连通性判定</div>
+    </section>
 
-    <!-- 系统配置 -->
-    <div class="card">
-      <h2>🖥 系统配置</h2>
-      <div id="sys-card"></div>
-    </div>
+    <!-- ==================== 海外站点连通性 ==================== -->
+    <section class="card wide" aria-labelledby="t-sites">
+      <div class="card-head">
+        <div class="card-icon ci-amber" aria-hidden="true">🚀</div>
+        <div class="card-title">
+          <h2 id="t-sites">海外站点连通性 <span class="pill">实时测速</span></h2>
+          <p class="card-sub">逐站探测 · 失败自动重试 · 本地代理通道兜底</p>
+        </div>
+        <button id="btn-retest" class="btn" type="button" title="重新检测全部站点">
+          <span class="btn-ico" aria-hidden="true">↻</span>重测
+        </button>
+      </div>
+      <div class="card-body">
+        <div id="net-verdict" class="verdict pending" role="status" aria-live="polite">正在检测站点连通性…</div>
+        <div id="sites" class="sites"></div>
+      </div>
+      <div class="hint">点「打开」直接在新标签页访问；灰色 = 不可达；标注「通道」= 浏览器探测失败、经本地代理通道 CONNECT 验证可达。通用网站为参照项、DeepSeek 为国内直连站点，均不计入海外全通判定。</div>
+    </section>
 
-    <!-- 浏览器指纹 -->
-    <div class="card">
-      <h2>🎨 浏览器指纹</h2>
-      <div id="fp-card"></div>
-    </div>
-  </div>
+    <!-- ==================== 网络可用性 ==================== -->
+    <section class="card" aria-labelledby="t-net">
+      <div class="card-head">
+        <div class="card-icon ci-cyan" aria-hidden="true">🔒</div>
+        <div class="card-title">
+          <h2 id="t-net">网络可用性</h2>
+          <p class="card-sub">基础三站点</p>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="net-card">
+          <div class="row"><span class="k">通用网站<span class="k-host">example.com</span></span><span class="v" id="net-example"><span class="dot pending"></span>检测中…</span></div>
+          <div class="row"><span class="k">Google<span class="k-host">www.google.com</span></span><span class="v" id="net-google"><span class="dot pending"></span>检测中…</span></div>
+          <div class="row"><span class="k">YouTube<span class="k-host">www.youtube.com</span></span><span class="v" id="net-youtube"><span class="dot pending"></span>检测中…</span></div>
+        </div>
+      </div>
+      <div class="hint">浏览器探测失败时自动重试，并经本地代理通道兜底验证</div>
+    </section>
+
+    <!-- ==================== 系统配置 ==================== -->
+    <section class="card" aria-labelledby="t-sys">
+      <div class="card-head">
+        <div class="card-icon ci-rose" aria-hidden="true">🖥</div>
+        <div class="card-title">
+          <h2 id="t-sys">系统配置</h2>
+          <p class="card-sub">运行环境</p>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="sys-card"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 浏览器指纹 ==================== -->
+    <section class="card" aria-labelledby="t-fp">
+      <div class="card-head">
+        <div class="card-icon ci-slate" aria-hidden="true">🎨</div>
+        <div class="card-title">
+          <h2 id="t-fp">浏览器指纹</h2>
+          <p class="card-sub">当前环境特征</p>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="fp-card"></div>
+      </div>
+    </section>
+  </main>
 </div>
 
 <script>
 (function () {
-  function el(id) { return document.getElementById(id); }
-  function row(k, v, cls) {
-    return '<div class="row"><span class="k">' + k + '</span><span class="v ' + (cls || '') + '">' + v + '</span></div>';
-  }
-  function esc(s) { return String(s == null ? '' : s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])); }
+  'use strict';
 
-  // 从 URL 参数读取代理链路信息（用于判定"代理是否真正生效"）
-  // env=环境名 node=节点名 expect=期望出口IP port=通道入口端口 corePort=内核端口
-  var P = {};
+  /* ==================== 基础工具 ==================== */
+  function el(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      if (c === '&') return '&amp;';
+      if (c === '<') return '&lt;';
+      if (c === '>') return '&gt;';
+      if (c === '"') return '&quot;';
+      return '&#39;';
+    });
+  }
+  function nowMs() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
+  function round(n) { n = Math.round(Number(n) || 0); return n < 0 ? 0 : n; }
+  function delay(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  function rowHtml(k, v, cls, rowCls) {
+    return '<div class="row' + (rowCls ? ' ' + rowCls : '') + '"><span class="k">' + k + '</span><span class="v' + (cls ? ' ' + cls : '') + '">' + v + '</span></div>';
+  }
+  function hasHttp() { return /^https?:$/.test(location.protocol); }
+  function hostOf(u) { try { return new URL(u).hostname; } catch (e) { return ''; } }
+  function regionName(r) {
+    r = String(r || '');
+    return r.indexOf('-') >= 0 ? r.split('-').slice(1).join('-') : r;
+  }
+
+  /* ==================== URL 参数与页面标题 ==================== */
+  // env=环境名 node=节点名 region=地区 kind=通道类型 up=上游 host:port expect=期望出口 IP
+  // port=本环境本地代理入口端口 corePort=内核端口
+  var P = { env: '', node: '', region: '', kind: '', up: '', expect: '', port: '', corePort: '' };
   try {
     var qs = new URLSearchParams(location.search);
     P = {
@@ -132,71 +850,187 @@ canvas { display: none; }
       port: qs.get('port') || '',
       corePort: qs.get('corePort') || ''
     };
-  } catch (e) { P = {}; }
-
-  // 窗口/标签标题带上产品名与环境名 → 任务栏悬停、标题栏显示的都是本项目品牌，
-  // 而不是默认的"环境检测面板"或空白新标签页。
+  } catch (e) {}
+  // 标题带上产品名与环境名：任务栏悬停、标题栏显示的都是本项目品牌
   document.title = '浏览器环境指纹插件' + (P.env ? ' · ' + P.env : '') + ' · 环境检测';
 
-  /* ---- 代理链路 ---- */
-  function linkInfo(actualIp) {
-    var html = '';
-    if (P.env) html += row('环境', esc(P.env));
-    html += row('节点', esc(P.node || '（未记录）'));
-    // v2.4.4：地区必须显示 —— 用户反馈"代理链路板块没有显示当前地区"
-    if (P.region) {
-      var rn = String(P.region).indexOf('-') >= 0 ? String(P.region).split('-').slice(1).join('-') : P.region;
-      html += row('地区', '<span style="color:var(--accent);font-weight:700">' + esc(rn) + '</span>');
+  /* ==================== 主题（自动跟随系统 + 手动切换） ==================== */
+  var THEME_KEY = 'fp-panel-theme-v1';
+  var mqDark = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function effectiveDark() {
+    var attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'dark') return true;
+    if (attr === 'light') return false;
+    return !!(mqDark && mqDark.matches);
+  }
+  function syncThemeBtn() {
+    var btn = el('btn-theme');
+    if (!btn) return;
+    var dark = effectiveDark();
+    btn.textContent = dark ? '☀️' : '🌙';
+    btn.title = dark ? '切换到浅色主题' : '切换到深色主题';
+  }
+  function initTheme() {
+    try {
+      var saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+    } catch (e) {}
+    var btn = el('btn-theme');
+    if (btn) {
+      btn.addEventListener('click', function () {
+        var next = effectiveDark() ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+        syncThemeBtn();
+      });
     }
+    if (mqDark) {
+      if (mqDark.addEventListener) mqDark.addEventListener('change', syncThemeBtn);
+      else if (mqDark.addListener) mqDark.addListener(syncThemeBtn);
+    }
+    syncThemeBtn();
+  }
+
+  /* ==================== 头部信息 ==================== */
+  function renderHeroMeta() {
+    var box = el('hero-meta');
+    if (!box) return;
+    var items = [];
+    if (P.env) items.push(['环境', P.env]);
+    if (P.node) items.push(['节点', P.node]);
+    if (P.region) items.push(['地区', regionName(P.region)]);
+    if (P.expect) items.push(['期望出口', P.expect]);
+    if (!items.length) {
+      if (P.port || P.up || P.kind) items.push(['通道', P.port ? ('127.0.0.1:' + P.port) : (P.up || '已配置')]);
+      else items.push(['模式', '直连启动（未携带代理信息）']);
+    }
+    var frag = document.createDocumentFragment();
+    items.forEach(function (it) {
+      var chip = document.createElement('span');
+      chip.className = 'chip';
+      var b = document.createElement('b');
+      b.textContent = it[0];
+      var s = document.createElement('span');
+      s.textContent = it[1];
+      chip.appendChild(b);
+      chip.appendChild(s);
+      chip.title = it[0] + '：' + it[1];
+      frag.appendChild(chip);
+    });
+    box.appendChild(frag);
+  }
+
+  /* ==================== 站点图标（真实 favicon，两级降级，绝不破图） ==================== */
+  // 1) 站点自身 /favicon.ico；2) Google s2 favicons 服务；3) 字母/emoji 圆形徽标
+  function buildFavicon(o) {
+    var wrap = document.createElement('span');
+    wrap.className = 'fav';
+    wrap.setAttribute('aria-hidden', 'true');
+    wrap.style.setProperty('--fav', o.color || '#64748b');
+
+    var img = document.createElement('img');
+    img.className = 'fav-img';
+    img.alt = '';
+    img.width = 18;
+    img.height = 18;
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+
+    var step = 0;
+    img.addEventListener('error', function () {
+      if (step === 0) {
+        step = 1;
+        img.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(o.domain) + '&sz=64';
+      } else if (step === 1) {
+        step = 2;
+        wrap.classList.add('is-fallback');
+      }
+    });
+    img.src = o.icon || ('https://' + o.domain + '/favicon.ico');
+
+    var badge = document.createElement('span');
+    badge.className = 'fav-badge';
+    badge.textContent = o.badge || (o.domain ? o.domain.charAt(0).toUpperCase() : '?');
+
+    wrap.appendChild(img);
+    wrap.appendChild(badge);
+    return wrap;
+  }
+
+  /* ==================== 代理链路（同步渲染，出口 IP 到达后原地填充） ==================== */
+  function renderLink() {
+    var rows = [];
+    if (P.env) rows.push(rowHtml('环境', esc(P.env)));
+    rows.push(rowHtml('节点', esc(P.node || '（未记录）')));
+    if (P.region) rows.push(rowHtml('地区', '<span class="hl">' + esc(regionName(P.region)) + '</span>'));
     if (P.kind === 'core') {
       if (P.node || P.corePort) {
-        html += row('内核端口', esc(P.corePort || '—'));
-        html += row('本环境入口', P.port ? ('127.0.0.1:' + esc(P.port)) : '—');
+        rows.push(rowHtml('内核端口', esc(P.corePort || '—')));
+        rows.push(rowHtml('本环境入口', P.port ? ('127.0.0.1:' + esc(P.port)) : '—'));
       }
     } else if (P.kind) {
-      if (P.up) html += row('上游代理', esc(P.up));
-      if (P.port) html += row('本环境入口', '127.0.0.1:' + esc(P.port));
+      if (P.up) rows.push(rowHtml('上游代理', esc(P.up)));
+      if (P.port) rows.push(rowHtml('本环境入口', '127.0.0.1:' + esc(P.port)));
     }
-    if (P.expect) html += row('期望出口 IP', '<span style="color:var(--accent)">' + esc(P.expect) + '</span>');
-    if (actualIp) html += row('实际出口 IP', '<span style="color:var(--accent);font-weight:700">' + esc(actualIp) + '</span>');
-    if (P.expect && actualIp) {
-      var same = actualIp === P.expect;
-      html += row('代理判定', same
-        ? '<span style="color:var(--ok);font-weight:700">✓ 代理已生效（出口 IP = 节点 IP）</span>'
-        : '<span style="color:var(--warn);font-weight:700">⚠ 出口 IP 与节点记录不一致（节点可能已切换）</span>');
+    if (P.expect) rows.push(rowHtml('期望出口 IP', '<span class="hl">' + esc(P.expect) + '</span>'));
+    // 实际出口 IP / 代理判定：先占位隐藏，拿到出口 IP 后只改这两行，不重建整卡
+    rows.push('<div class="row" id="link-actual-row" style="display:none"><span class="k">实际出口 IP</span><span class="v" id="link-actual-val"></span></div>');
+    if (P.expect) rows.push('<div class="row" id="link-verdict-row" style="display:none"><span class="k">代理判定</span><span class="v" id="link-verdict-val"></span></div>');
+    var box = el('link-card');
+    if (box) box.innerHTML = rows.join('');
+  }
+  function fillLinkActual(ip) {
+    var aRow = el('link-actual-row');
+    var aVal = el('link-actual-val');
+    if (aRow && aVal) {
+      aVal.innerHTML = '<span class="hl">' + esc(ip) + '</span>';
+      aRow.style.display = '';
     }
-    el('link-card').innerHTML = html || row('状态', '未携带代理信息（直连启动）');
+    var vRow = el('link-verdict-row');
+    var vVal = el('link-verdict-val');
+    if (vRow && vVal && P.expect) {
+      var same = String(ip).trim() === String(P.expect).trim();
+      vVal.innerHTML = same
+        ? '<span class="st-ok">✓ 代理已生效（出口 IP = 节点 IP）</span>'
+        : '<span class="st-warn">⚠ 出口 IP 与节点记录不一致（节点可能已切换）</span>';
+      vRow.style.display = '';
+    }
   }
 
-  /* ---- 系统配置 ---- */
+  /* ==================== 系统配置 ==================== */
   function sysInfo() {
-    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
     var off = -new Date().getTimezoneOffset() / 60;
     var offStr = (off >= 0 ? 'UTC+' : 'UTC') + off;
-    var html = '';
-    html += row('平台', navigator.platform);
-    html += row('CPU 核心数', navigator.hardwareConcurrency + ' 核');
-    html += row('内存', (navigator.deviceMemory || '?') + ' GB');
-    html += row('屏幕分辨率', screen.width + '×' + screen.height);
-    html += row('可用分辨率', screen.availWidth + '×' + screen.availHeight);
-    html += row('DPR', window.devicePixelRatio);
-    html += row('色深', screen.colorDepth + ' bit');
-    html += row('时区', tz + ' (' + offStr + ')');
-    html += row('语言', navigator.language);
-    html += row('触控点', navigator.maxTouchPoints);
-    html += row('在线状态', navigator.onLine ? '在线' : '离线');
-    el('sys-card').innerHTML = html;
+    var rows = [];
+    rows.push(rowHtml('平台', esc(navigator.platform || '未知')));
+    rows.push(rowHtml('CPU 核心数', esc((navigator.hardwareConcurrency || '?') + ' 核')));
+    rows.push(rowHtml('内存', esc((navigator.deviceMemory || '?') + ' GB')));
+    rows.push(rowHtml('屏幕分辨率', esc(screen.width + '×' + screen.height)));
+    rows.push(rowHtml('可用分辨率', esc(screen.availWidth + '×' + screen.availHeight)));
+    rows.push(rowHtml('DPR', esc(window.devicePixelRatio)));
+    rows.push(rowHtml('色深', esc(screen.colorDepth + ' bit')));
+    rows.push(rowHtml('时区', esc(tz + ' (' + offStr + ')')));
+    rows.push(rowHtml('语言', esc(navigator.language || '未知')));
+    rows.push(rowHtml('触控点', esc(navigator.maxTouchPoints == null ? 0 : navigator.maxTouchPoints)));
+    rows.push(rowHtml('在线状态', navigator.onLine ? '<span class="st-ok">在线</span>' : '<span class="st-fail">离线</span>'));
+    var box = el('sys-card');
+    if (box) box.innerHTML = rows.join('');
   }
 
-  /* ---- 指纹 ---- */
+  /* ==================== 浏览器指纹 ==================== */
   function canvasFingerprint() {
     try {
       var c = document.createElement('canvas');
       c.width = 240; c.height = 40;
       var ctx = c.getContext('2d');
-      ctx.textBaseline = 'top'; ctx.font = '14px Arial';
-      ctx.fillStyle = '#f60'; ctx.fillRect(0, 0, 240, 40);
-      ctx.fillStyle = '#069'; ctx.fillText('BrowserFingerprint<canvas>检测', 4, 18);
+      ctx.textBaseline = 'top';
+      ctx.font = '14px Arial';
+      ctx.fillStyle = '#f60';
+      ctx.fillRect(0, 0, 240, 40);
+      ctx.fillStyle = '#069';
+      ctx.fillText('BrowserFingerprint<canvas>检测', 4, 18);
       var data = c.toDataURL();
       var h = 2166136261;
       for (var i = 0; i < data.length; i++) { h ^= data.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -216,234 +1050,663 @@ canvas { display: none; }
     } catch (e) { return { vendor: '读取失败', renderer: '' }; }
   }
   function fpInfo() {
+    var rows = [];
+    var ua = navigator.userAgent || '';
+    rows.push(rowHtml('UA', '<span class="ua" title="' + esc(ua) + '">' + esc(ua) + '</span>', '', 'row-top'));
+    rows.push(rowHtml('Canvas 指纹', '<span class="hl">' + esc(canvasFingerprint()) + '</span>'));
     var wg = webglInfo();
-    var html = '';
-    html += row('UA', navigator.userAgent.slice(0, 60) + '…');
-    html += row('Canvas 指纹', canvasFingerprint());
-    html += row('WebGL 厂商', esc(wg.vendor));
-    html += row('WebGL 渲染器', esc(wg.renderer));
-    html += row('插件数量', navigator.plugins ? navigator.plugins.length : 0);
-    html += row('webdriver', navigator.webdriver === false ? 'false ✓' : '⚠ ' + navigator.webdriver);
-    html += row('MIME 类型数', navigator.mimeTypes ? navigator.mimeTypes.length : 0);
-    html += row('DoNotTrack', navigator.doNotTrack == null ? '未设置' : navigator.doNotTrack);
-    el('fp-card').innerHTML = html;
+    rows.push(rowHtml('WebGL 厂商', esc(wg.vendor || '未知')));
+    rows.push(rowHtml('WebGL 渲染器', esc(wg.renderer || '未知')));
+    rows.push(rowHtml('插件数量', esc(navigator.plugins ? navigator.plugins.length : 0)));
+    rows.push(rowHtml('webdriver', navigator.webdriver === false
+      ? '<span class="st-ok">false ✓</span>'
+      : '<span class="st-warn">⚠ ' + esc(navigator.webdriver) + '</span>'));
+    rows.push(rowHtml('MIME 类型数', esc(navigator.mimeTypes ? navigator.mimeTypes.length : 0)));
+    rows.push(rowHtml('DoNotTrack', esc(navigator.doNotTrack == null ? '未设置' : navigator.doNotTrack)));
+    var box = el('fp-card');
+    if (box) box.innerHTML = rows.join('');
   }
 
-  /* ---- 出口 IP（多服务 fallback） ---- */
-  function fetchIp() {
-    var services = [
-      { url: 'https://api.ipify.org?format=json', parse: d => d.ip, name: 'ipify' },
-      { url: 'https://httpbin.org/ip', parse: d => d.origin, name: 'httpbin' },
-      { url: 'https://api.ip.sb/ip', parse: d => String(d).trim(), name: 'ip.sb' }
-    ];
-    function tryNext(i) {
-      if (i >= services.length) {
-        el('ip-card').innerHTML = row('状态', '<span class="dot fail"></span>出口 IP 获取失败（网络受限）');
-        linkInfo('');
-        return;
+  /* ==================== 探测策略 ==================== */
+  // 并发上限 4（站点 + 网络可用性共享同一池）；浏览器探测单次 10s；失败重试 1 次；
+  // 仍失败则调用同源 /probe，由主进程经本地代理通道端口发起真实 CONNECT + TLS 请求兜底。
+  var PROBE_CONCURRENCY = 6;
+  var BROWSER_TIMEOUT = 6000;
+  var RETRY_DELAY = 350;
+  var SERVER_TIMEOUT = 6000;
+  var SERVER_WAIT = SERVER_TIMEOUT + 1500; // 客户端多等 1.5s，让服务端把超时 JSON 返回
+
+  function createPool(limit) {
+    var queue = [];
+    var active = 0;
+    function drain() {
+      while (active < limit && queue.length) {
+        (function (job) {
+          active++;
+          var p;
+          try { p = Promise.resolve(job.fn()); } catch (e) { p = Promise.reject(e); }
+          p.then(function (v) {
+            active--;
+            job.resolve(v);
+            drain();
+          }, function (e) {
+            active--;
+            job.reject(e);
+            drain();
+          });
+        })(queue.shift());
       }
-      var s = services[i];
-      var t0 = Date.now();
-      fetch(s.url, { mode: 'cors', cache: 'no-store' })
-        .then(r => r.text())
-        .then(t => {
-          try {
-            var ip = s.parse(JSON.parse(t));
-            if (!ip || !/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(ip)) throw 0;
-            showIp(ip, Date.now() - t0, s.name);
-          } catch (e) { tryNext(i + 1); }
-        })
-        .catch(() => tryNext(i + 1));
     }
-    tryNext(0);
-  }
-  function showIp(ip, ms, src) {
-    var html = '';
-    html += row('实际出口 IP', '<span class="ip">' + esc(ip) + '</span>', 'ip');
-    html += row('延迟', ms + ' ms');
-    html += row('来源', src);
-    // 对比节点记录的期望出口 IP（判断代理是否真正生效）
-    if (P.expect) {
-      var match = ip === P.expect;
-      html += row('节点出口 IP', esc(P.expect));
-      html += row('代理状态', match
-        ? '<span style="color:var(--ok);font-weight:600">✓ 代理已生效（出口 IP = 节点 IP）</span>'
-        : '<span style="color:var(--warn);font-weight:600">⚠ 出口 IP 与节点记录不一致</span>');
-    } else if (!P.node) {
-      html += row('代理状态', '<span style="color:var(--fail);font-weight:600">✗ 未配置代理（当前是本机真实 IP）</span>');
-    }
-    // 归属地：先占位、查完只更新这一格（旧实现用 innerHTML += 追加，整卡高度会跳一下）
-    html += '<div class="row"><span class="k">归属地</span><span class="v" id="ip-geo-val">查询中…</span></div>';
-    el('ip-card').innerHTML = html;
-    // 更新代理链路卡
-    linkInfo(ip);
-    // 查询归属地
-    fetch('https://ipapi.co/' + ip + '/json/', { cache: 'no-store' })
-      .then(r => r.json())
-      .then(d => {
-        var v = el('ip-geo-val');
-        if (!v) return;
-        v.textContent = (d && d.country_name)
-          ? (d.country_name + (d.region ? ' ' + d.region : '') + (d.city ? ' ' + d.city : ''))
-          : '未知';
-      })
-      .catch(() => {
-        var v = el('ip-geo-val');
-        if (v) v.textContent = '未知';
+    return function run(fn) {
+      return new Promise(function (resolve, reject) {
+        queue.push({ fn: fn, resolve: resolve, reject: reject });
+        drain();
       });
+    };
+  }
+  var probePool = createPool(PROBE_CONCURRENCY);
+
+  function cacheBust(u) {
+    return u + (u.indexOf('?') >= 0 ? '&' : '?') + '_fp=' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   }
 
-  /* ---- 海外站点连通性（实时测速 + 快捷访问） ---- */
-  // 判据说明：用 no-cors 的 fetch 探测——只要浏览器拿到了任意 HTTP 响应（哪怕 403），
-  // 就证明 DNS 解析 + TCP 握手 + TLS 握手都走通了，这正是"这个环境能不能访问该站点"的证据。
+  // 浏览器内 no-cors 探测：拿到任意 HTTP 响应（哪怕 403/404）即证明 DNS + TCP + TLS 走通
+  function browserProbe(url) {
+    return new Promise(function (resolve) {
+      var t0 = nowMs();
+      var finished = false;
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () {
+        if (finished) return;
+        try { ctrl.abort(); } catch (e) {}
+      }, BROWSER_TIMEOUT);
+      function done(ok, err) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve({ ok: ok, ms: round(nowMs() - t0), via: 'browser', error: err || '' });
+      }
+      try {
+        fetch(cacheBust(url), {
+          mode: 'no-cors',
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'follow',
+          referrerPolicy: 'no-referrer',
+          signal: ctrl.signal
+        }).then(function () { done(true); }, function (e) { done(false, (e && (e.name || e.message)) || 'fetch error'); });
+      } catch (e) {
+        done(false, 'fetch error');
+      }
+    });
+  }
+
+  // 同源服务端兜底：GET /probe?url=<目标URL>&port=<本地代理端口>&up=<上游 host:port>&timeout=8000
+  function serverProbe(targetUrl) {
+    return new Promise(function (resolve, reject) {
+      if (!hasHttp()) { reject(new Error('当前页面非 http 来源，无法调用 /probe')); return; }
+      var t0 = nowMs();
+      var url = '/probe?url=' + encodeURIComponent(targetUrl)
+        + '&port=' + encodeURIComponent(P.port || '')
+        + '&up=' + encodeURIComponent(P.up || '')
+        + '&timeout=' + SERVER_TIMEOUT;
+      var finished = false;
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () {
+        if (finished) return;
+        try { ctrl.abort(); } catch (e) {}
+      }, SERVER_WAIT);
+      fetch(url, { cache: 'no-store', credentials: 'omit', signal: ctrl.signal })
+        .then(function (r) {
+          if (!r.ok) throw new Error('/probe HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (d) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          if (!d || typeof d !== 'object') throw new Error('/probe 返回格式异常');
+          resolve({
+            ok: d.ok === true,
+            ms: (typeof d.ms === 'number' && d.ms >= 0) ? round(d.ms) : round(nowMs() - t0),
+            status: d.status,
+            error: d.error || '',
+            via: 'channel'
+          });
+        })
+        .catch(function (e) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          reject(e || new Error('/probe 请求失败'));
+        });
+    });
+  }
+
+  // 完整探测流程（v2.5.0 调整顺序）：先服务端通道探测（经环境自己的代理入口，最可靠），
+  // 失败再用浏览器内 fetch 复核；两者都失败才判定不可达。永不 reject。
+  function probeTarget(targetUrl) {
+    return serverProbe(targetUrl).then(function (r0) {
+      if (r0.ok) return r0;
+      return browserProbe(targetUrl).then(function (r1) {
+        if (r1.ok) return r1;
+        return { ok: false, ms: r1.ms, via: 'none', error: r1.error || r0.error || '不可达' };
+      }, function (e) {
+        return { ok: false, ms: r0.ms, via: 'none', error: (e && e.message) || r0.error || '不可达' };
+      });
+    }, function () {
+      // 非 http 来源（file://）无法调用 /probe → 退回浏览器探测
+      return browserProbe(targetUrl);
+    });
+  }
+
+  /* ==================== 出口 IP（多服务并行竞速 + /egress 兜底 + 归属地） ==================== */
+  var IP_SERVICES = [
+    { name: 'ident.me', url: 'https://v4.ident.me/', kind: 'text' },
+    { name: 'icanhazip', url: 'https://ipv4.icanhazip.com/', kind: 'text' },
+    { name: 'ip.sb', url: 'https://api.ip.sb/ip', kind: 'text' },
+    { name: 'ipify', url: 'https://api.ipify.org?format=json', kind: 'json' }
+  ];
+  var IP_SERVICE_TIMEOUT = 5000;
+
+  function normalizeIp(v) {
+    var s = String(v == null ? '' : v).trim().replace(/^["']|["']$/g, '');
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+      var parts = s.split('.');
+      for (var i = 0; i < 4; i++) if (Number(parts[i]) > 255) return '';
+      return s;
+    }
+    if (s.indexOf(':') >= 0 && /^[0-9a-fA-F:.]{2,45}$/.test(s)) return s;
+    return '';
+  }
+
+  // 4 个支持 CORS 的服务并行请求，每个 5s 超时，谁先成功用谁；全部失败调用 /egress
+  function fetchEgressIp() {
+    return new Promise(function (resolve) {
+      var settled = false;
+      var failed = 0;
+      IP_SERVICES.forEach(function (svc) {
+        var t0 = nowMs();
+        var ctrl = new AbortController();
+        var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, IP_SERVICE_TIMEOUT);
+        fetch(svc.url, { mode: 'cors', cache: 'no-store', credentials: 'omit', signal: ctrl.signal })
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.text();
+          })
+          .then(function (text) {
+            clearTimeout(timer);
+            var raw = text;
+            if (svc.kind === 'json') {
+              var d = JSON.parse(text);
+              raw = d && (d.ip || d.origin || d.address);
+            }
+            var ip = normalizeIp(raw);
+            if (!ip) throw new Error('返回内容不是有效 IP');
+            if (settled) return;
+            settled = true;
+            resolve({ ip: ip, ms: round(nowMs() - t0), src: svc.name });
+          })
+          .catch(function () {
+            clearTimeout(timer);
+            if (settled) return;
+            failed++;
+            if (failed === IP_SERVICES.length) {
+              settled = true;
+              serverEgress().then(resolve, function () { resolve(null); });
+            }
+          });
+      });
+    });
+  }
+
+  // 同源兜底：GET /egress?port=<本地代理端口>&up=<上游 host:port>
+  function serverEgress() {
+    return new Promise(function (resolve, reject) {
+      if (!hasHttp()) { reject(new Error('当前页面非 http 来源，无法调用 /egress')); return; }
+      var t0 = nowMs();
+      var url = '/egress?port=' + encodeURIComponent(P.port || '') + '&up=' + encodeURIComponent(P.up || '');
+      var finished = false;
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () {
+        if (finished) return;
+        try { ctrl.abort(); } catch (e) {}
+      }, 9000);
+      fetch(url, { cache: 'no-store', credentials: 'omit', signal: ctrl.signal })
+        .then(function (r) {
+          if (!r.ok) throw new Error('/egress HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (d) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          var ip = normalizeIp(d && d.ip);
+          if (!ip) throw new Error('/egress 未返回有效 IP');
+          resolve({
+            ip: ip,
+            ms: (typeof d.ms === 'number' && d.ms >= 0) ? round(d.ms) : round(nowMs() - t0),
+            src: '本地代理通道'
+          });
+        })
+        .catch(function (e) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          reject(e || new Error('/egress 请求失败'));
+        });
+    });
+  }
+
+  function geoFetchJson(url, timeout) {
+    return new Promise(function (resolve, reject) {
+      var finished = false;
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () {
+        if (finished) return;
+        try { ctrl.abort(); } catch (e) {}
+      }, timeout);
+      fetch(url, { mode: 'cors', cache: 'no-store', credentials: 'omit', signal: ctrl.signal })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (d) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          resolve(d);
+        }, function (e) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          reject(e || new Error('geo failed'));
+        });
+    });
+  }
+
+  // 归属地：ipwho.is 优先，ipapi.co 兜底，均失败显示“未知”；只更新归属地单元格，不阻塞其他卡片
+  function fetchGeo(ip) {
+    function setGeo(text) {
+      var v = el('ip-geo-val');
+      if (v) { v.textContent = text; v.title = text; }
+    }
+    geoFetchJson('https://ipwho.is/' + encodeURIComponent(ip), 5000).then(function (d) {
+      if (!d || d.success === false) throw new Error('ipwho 无结果');
+      var place = [d.country, d.region, d.city].filter(Boolean).join(' · ');
+      if (!place) throw new Error('ipwho 无归属地');
+      var flag = (d.flag && d.flag.emoji) ? (d.flag.emoji + ' ') : '';
+      setGeo(flag + place);
+    }).catch(function () {
+      return geoFetchJson('https://ipapi.co/' + encodeURIComponent(ip) + '/json/', 5000).then(function (d) {
+        if (!d || d.error || !d.country_name) throw new Error('ipapi 无结果');
+        setGeo([d.country_name, d.region, d.city].filter(Boolean).join(' · '));
+      });
+    }).catch(function () {
+      setGeo('未知');
+    });
+  }
+
+  function showIp(res) {
+    var rows = [];
+    rows.push(rowHtml('实际出口 IP', '<span class="ip">' + esc(res.ip) + '</span>'));
+    rows.push(rowHtml('延迟', esc(res.ms + ' ms')));
+    rows.push(rowHtml('来源', esc(res.src)));
+    if (P.expect) {
+      var match = String(res.ip).trim() === String(P.expect).trim();
+      rows.push(rowHtml('节点出口 IP', esc(P.expect)));
+      rows.push(rowHtml('代理状态', match
+        ? '<span class="st-ok">✓ 代理已生效（出口 IP = 节点 IP）</span>'
+        : '<span class="st-warn">⚠ 出口 IP 与节点记录不一致</span>'));
+    } else if (!P.node) {
+      rows.push(rowHtml('代理状态', '<span class="st-fail">✗ 未配置代理（当前是本机真实 IP）</span>'));
+    } else {
+      rows.push(rowHtml('代理状态', '<span class="st-mute">已配置代理（缺少节点出口 IP 记录，无法比对）</span>'));
+    }
+    rows.push('<div class="row"><span class="k">归属地</span><span class="v" id="ip-geo-val"><span class="skel" style="width:72px"></span></span></div>');
+    var box = el('ip-card');
+    if (box) box.innerHTML = rows.join('');
+    fillLinkActual(res.ip);
+    fetchGeo(res.ip);
+  }
+
+  function showIpFail() {
+    var box = el('ip-card');
+    if (box) {
+      box.innerHTML = rowHtml('实际出口 IP', '<span class="st-fail">获取失败</span>')
+        + rowHtml('状态', '<span class="st-fail"><span class="dot fail"></span>出口 IP 获取失败（网络受限）</span>');
+    }
+  }
+
+  /* ==================== 海外站点连通性（实时测速） ==================== */
   var SITES = [
-    { key: 'example', name: '通用网站', url: 'https://example.com', ref: true },
-    { key: 'google', name: 'Google', url: 'https://www.google.com' },
-    { key: 'youtube', name: 'YouTube', url: 'https://www.youtube.com' },
-    { key: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com' },
-    // 国内可直连的 AI 站：只用于"快捷访问 + 可用性参考"，不计入"海外站点全通"判定
-    { key: 'deepseek', name: 'DeepSeek', url: 'https://chat.deepseek.com', domestic: true },
-    { key: 'x', name: 'X (Twitter)', url: 'https://x.com' },
-    { key: 'facebook', name: 'Facebook', url: 'https://www.facebook.com' },
-    { key: 'instagram', name: 'Instagram', url: 'https://www.instagram.com' },
-    { key: 'wikipedia', name: 'Wikipedia', url: 'https://en.wikipedia.org' },
-    { key: 'github', name: 'GitHub', url: 'https://github.com' },
-    { key: 'netflix', name: 'Netflix', url: 'https://www.netflix.com' }
+    { key: 'example',   name: '通用网站',    url: 'https://example.com',       ref: true,  badge: 'E', color: '#64748b' },
+    { key: 'google',    name: 'Google',      url: 'https://www.google.com',    badge: 'G', color: '#4285f4' },
+    { key: 'youtube',   name: 'YouTube',     url: 'https://www.youtube.com',   badge: 'Y', color: '#ef4444' },
+    { key: 'chatgpt',   name: 'ChatGPT',     url: 'https://chatgpt.com',       badge: 'C', color: '#10a37f' },
+    // 国内可直连的 AI 站：只用于“快捷访问 + 可用性参考”，不计入“海外站点全通”判定
+    { key: 'deepseek',  name: 'DeepSeek',    url: 'https://chat.deepseek.com', domestic: true, badge: 'D', color: '#4d6bfe' },
+    { key: 'x',         name: 'X (Twitter)', url: 'https://x.com',             badge: 'X', color: '#0f172a' },
+    { key: 'instagram', name: 'Instagram',   url: 'https://www.instagram.com', badge: 'I', color: '#e1306c' },
+    { key: 'facebook',  name: 'Facebook',    url: 'https://www.facebook.com',  badge: 'F', color: '#1877f2' },
+    { key: 'wikipedia', name: 'Wikipedia',   url: 'https://en.wikipedia.org',  badge: 'W', color: '#54595d' },
+    { key: 'github',    name: 'GitHub',      url: 'https://github.com',        badge: 'G', color: '#24292f' },
+    { key: 'netflix',   name: 'Netflix',     url: 'https://www.netflix.com',   badge: 'N', color: '#e50914' }
   ];
   var siteState = {};
-
+  var siteRunSeq = 0;
   var siteListRendered = false;
 
+  function siteBaseTitle(s) {
+    if (s.ref) return '参照站点：只用于判断基础网络是否可用，不计入海外站点全通判定';
+    if (s.domestic) return '国内可直连站点：仅作参考，不计入海外站点全通判定';
+    return '';
+  }
+
+  // 站点列表只构建一次（DOM API + Fragment），重测时只改状态，不重建 DOM
   function renderSiteList() {
-    el('sites').innerHTML = SITES.map(function (s) {
-      return '<div class="site" id="site-' + s.key + '">' +
-        '<span class="dot pending" id="dot-' + s.key + '"></span>' +
-        '<span class="site-name">' + esc(s.name) + '</span>' +
-        '<span class="site-ms" id="ms-' + s.key + '">待测</span>' +
-        '<a class="site-open" href="' + s.url + '" target="_blank" rel="noopener">打开 ↗</a>' +
-        '</div>';
-    }).join('');
+    var box = el('sites');
+    if (!box) return;
+    var frag = document.createDocumentFragment();
+    SITES.forEach(function (s) {
+      var item = document.createElement('div');
+      item.className = 'site';
+      item.id = 'site-' + s.key;
+      item.title = siteBaseTitle(s);
+
+      var dot = document.createElement('span');
+      dot.className = 'dot pending';
+      dot.id = 'dot-' + s.key;
+      item.appendChild(dot);
+
+      item.appendChild(buildFavicon({ domain: hostOf(s.url), badge: s.badge, color: s.color }));
+
+      var nm = document.createElement('span');
+      nm.className = 'site-name';
+      nm.textContent = s.name;
+      item.appendChild(nm);
+
+      var tag = document.createElement('span');
+      tag.className = 'site-tag';
+      tag.id = 'tag-' + s.key;
+      tag.textContent = '通道';
+      item.appendChild(tag);
+
+      var ms = document.createElement('span');
+      ms.className = 'site-ms';
+      ms.id = 'ms-' + s.key;
+      ms.textContent = '待测';
+      item.appendChild(ms);
+
+      var a = document.createElement('a');
+      a.className = 'site-open';
+      a.href = s.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = '打开 ↗';
+      a.title = '在新标签页打开 ' + s.name;
+      item.appendChild(a);
+
+      frag.appendChild(item);
+    });
+    box.appendChild(frag);
     siteListRendered = true;
   }
 
-  /** 只重置状态文本，不重建 DOM（重建会让整屏闪一下） */
+  // 只重置状态文本，不重建 DOM（重建会让整屏闪一下）
   function resetSiteStates() {
     if (!siteListRendered) return;
     SITES.forEach(function (s) {
       var box = el('site-' + s.key);
-      if (box) box.classList.remove('down');
+      if (box) {
+        box.classList.remove('down', 'via-channel');
+        box.title = siteBaseTitle(s);
+      }
       var dot = el('dot-' + s.key);
       if (dot) dot.className = 'dot pending';
       var ms = el('ms-' + s.key);
-      if (ms) ms.textContent = '待测';
+      if (ms) { ms.textContent = '待测'; ms.title = ''; }
+      var tag = el('tag-' + s.key);
+      if (tag) tag.classList.remove('show');
     });
     siteState = {};
-  }
-
-  function probeSite(s) {
-    return new Promise(function (resolve) {
-      var t0 = Date.now();
-      var ctrl = new AbortController();
-      var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 7000);
-      fetch(s.url + '/favicon.ico', { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal })
-        .then(function () { clearTimeout(timer); resolve({ ok: true, ms: Date.now() - t0 }); })
-        .catch(function () { clearTimeout(timer); resolve({ ok: false, ms: Date.now() - t0 }); });
-    });
   }
 
   function paintSite(s, r) {
     siteState[s.key] = r;
     var box = el('site-' + s.key);
     if (!box) return;
+    var dot = el('dot-' + s.key);
+    var ms = el('ms-' + s.key);
+    var tag = el('tag-' + s.key);
+    var base = siteBaseTitle(s);
     if (r.ok) {
       box.classList.remove('down');
-      el('dot-' + s.key).className = 'dot ok';
-      el('ms-' + s.key).textContent = r.ms + 'ms';
+      if (dot) dot.className = 'dot ok';
+      if (r.via === 'channel') {
+        box.classList.add('via-channel');
+        if (tag) tag.classList.add('show');
+        if (ms) { ms.textContent = r.ms + 'ms'; ms.title = '通道可达：浏览器探测失败，已由本地代理通道 CONNECT 验证可达' + (r.status ? '（HTTP ' + r.status + '）' : ''); }
+        box.title = '通道可达：浏览器探测失败，经本地代理通道验证可达' + (r.status ? '（HTTP ' + r.status + '）' : '') + (base ? '；' + base : '');
+      } else {
+        box.classList.remove('via-channel');
+        if (tag) tag.classList.remove('show');
+        if (ms) { ms.textContent = r.ms + 'ms'; ms.title = '浏览器探测可达，往返 ' + r.ms + ' ms'; }
+        box.title = base;
+      }
     } else {
       box.classList.add('down');
-      el('dot-' + s.key).className = 'dot fail';
-      el('ms-' + s.key).textContent = '不可达';
+      box.classList.remove('via-channel');
+      if (dot) dot.className = 'dot fail';
+      if (tag) tag.classList.remove('show');
+      if (ms) { ms.textContent = '不可达'; ms.title = '浏览器探测（含重试）与本地代理通道探测均失败' + (r.error ? '：' + r.error : ''); }
+      box.title = base;
     }
+  }
+
+  function setVerdict(cls, text) {
+    var box = el('net-verdict');
+    if (!box) return;
+    box.className = 'verdict ' + cls;
+    box.textContent = text;
   }
 
   function verdict() {
     var overseas = SITES.filter(function (s) { return !s.ref && !s.domestic; });
     var okOverseas = overseas.filter(function (s) { return siteState[s.key] && siteState[s.key].ok; }).length;
-    var refOk = siteState.example && siteState.example.ok;
+    var refOk = !!(siteState.example && siteState.example.ok);
     var box = el('net-verdict');
     var badge = el('net-badge');
-    var text, cls;
+    var text, cls, short;
     if (okOverseas === overseas.length) {
       text = '✓ 该环境可以正常访问海外站点（' + okOverseas + '/' + overseas.length + ' 全通）';
       cls = 'ok';
+      short = '✓ 全通';
     } else if (okOverseas > 0) {
       text = '⚠ 部分海外站点可达（' + okOverseas + '/' + overseas.length + '）。常见原因：该站风控了这个代理 IP、免费代理限速断流';
       cls = 'warn';
+      short = '⚠ 部分可达 ' + okOverseas + '/' + overseas.length;
     } else if (refOk) {
       text = '⚠ 代理只能访问普通网站，不能翻墙（0/' + overseas.length + '）。常见于免费代理：出口是国内 IP，或只做端口转发不真正出海';
       cls = 'warn';
+      short = '⚠ 只能普通网站';
     } else {
       text = '✗ 连通用网站都不通，代理链路故障。请回控制器「检测 IP」看能否取到出口 IP，或换一个代理/节点';
       cls = 'fail';
+      short = '✗ 链路故障';
     }
-    box.className = 'verdict ' + cls;
-    box.textContent = text;
-    badge.className = 'badge ' + cls;
-    badge.textContent = cls === 'ok' ? '✓ 网络正常' : (cls === 'warn' ? '⚠ 部分不可达' : '✗ 网络不可用');
+    if (box) {
+      box.className = 'verdict ' + cls;
+      box.textContent = text;
+    }
+    if (badge) {
+      badge.className = 'badge ' + cls;
+      badge.textContent = short;
+    }
   }
 
   function runSiteTest() {
+    var seq = ++siteRunSeq;
     if (!siteListRendered) renderSiteList();
-    else resetSiteStates();
-    el('net-verdict').className = 'verdict pending';
-    el('net-verdict').textContent = '正在检测这 ' + SITES.length + ' 个站点…';
+    resetSiteStates();
+    setVerdict('pending', '正在逐站检测这 ' + SITES.length + ' 个站点…');
+    var badge = el('net-badge');
+    if (badge) { badge.className = 'badge pending'; badge.textContent = '检测中…'; }
+    var retest = el('btn-retest');
+    if (retest) retest.classList.add('spinning');
+    var total = SITES.length;
     var done = 0;
     SITES.forEach(function (s) {
-      probeSite(s).then(function (r) {
-        paintSite(s, r);
-        if (++done === SITES.length) verdict();
+      probePool(function () {
+        // 已过期的重测任务直接跳过，不占用探测名额
+        if (seq !== siteRunSeq) return { cancelled: true };
+        return probeTarget(s.url + '/').then(function (r) { return { s: s, r: r, seq: seq }; });
+      }).then(function (res) {
+        if (!res || res.cancelled || res.seq !== siteRunSeq) return;
+        paintSite(res.s, res.r);
+        done++;
+        if (done < total) {
+          setVerdict('pending', '正在逐站检测… 已完成 ' + done + '/' + total);
+        } else {
+          verdict();
+          if (retest) retest.classList.remove('spinning');
+        }
+      }, function () {
+        if (seq !== siteRunSeq) return;
+        paintSite(s, { ok: false, ms: 0, via: 'none', error: '探测异常' });
+        done++;
+        if (done < total) {
+          setVerdict('pending', '正在逐站检测… 已完成 ' + done + '/' + total);
+        } else {
+          verdict();
+          if (retest) retest.classList.remove('spinning');
+        }
       });
     });
   }
 
-  /* ---- 网络可用性（固定 3 行，只更新文本，避免行数变化导致跳动） ---- */
-  function netCheck() {
-    var targets = [
-      { host: 'example.com', label: '通用网站', key: 'net-example' },
-      { host: 'www.google.com', label: 'Google', key: 'net-google' },
-      { host: 'www.youtube.com', label: 'YouTube', key: 'net-youtube' }
-    ];
-    var card = el('net-card');
-    card.innerHTML = targets.map(function (t) {
-      return '<div class="row"><span class="k">' + t.label + '</span>' +
-        '<span class="v" id="' + t.key + '"><span class="dot pending"></span>检测中…</span></div>';
-    }).join('');
-    targets.forEach(function (t) {
-      var t0 = Date.now();
-      var ctrl = new AbortController();
-      var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 6000);
-      fetch('https://' + t.host + '/', { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal })
-        .then(function () {
-          var ms = Date.now() - t0;
-          var v = el(t.key);
-          if (v) v.innerHTML = '<span class="dot ok"></span>可达 ' + ms + 'ms';
-        })
-        .catch(function () {
-          var v = el(t.key);
-          if (v) v.innerHTML = '<span class="dot fail"></span>不可达';
-        })
-        .finally(function () { clearTimeout(timer); });
+  /* ==================== 网络可用性（固定 3 行，只更新文本） ==================== */
+  var NET_TARGETS = [
+    { host: 'example.com', label: '通用网站', key: 'net-example' },
+    { host: 'www.google.com', label: 'Google', key: 'net-google' },
+    { host: 'www.youtube.com', label: 'YouTube', key: 'net-youtube' }
+  ];
+
+  function paintNet(t, r) {
+    var v = el(t.key);
+    if (!v) return;
+    if (r.ok) {
+      v.innerHTML = '<span class="dot ok"></span>可达 ' + esc(r.ms) + 'ms' + (r.via === 'channel' ? '<span class="tag-ch">通道</span>' : '');
+      v.title = r.via === 'channel'
+        ? '通道可达：浏览器探测失败，已由本地代理通道 CONNECT 验证' + (r.status ? '（HTTP ' + r.status + '）' : '') + '，耗时 ' + r.ms + ' ms'
+        : '浏览器探测可达，耗时 ' + r.ms + ' ms';
+    } else {
+      v.innerHTML = '<span class="dot fail"></span>不可达';
+      v.title = '浏览器探测（含重试）与本地代理通道探测均失败' + (r.error ? '：' + r.error : '');
+    }
+  }
+
+  function runNetCheck() {
+    NET_TARGETS.forEach(function (t) {
+      var v = el(t.key);
+      if (v) {
+        v.className = 'v';
+        v.innerHTML = '<span class="dot pending"></span>检测中…';
+        v.title = '';
+      }
+      probePool(function () { return probeTarget('https://' + t.host + '/'); })
+        .then(function (r) { paintNet(t, r); }, function () { paintNet(t, { ok: false, error: '探测异常' }); });
     });
   }
 
-  sysInfo();
-  linkInfo('');
-  fpInfo();
-  fetchIp();
-  netCheck();
-  runSiteTest();
-  var retest = el('btn-retest');
-  if (retest) retest.addEventListener('click', function () { runSiteTest(); });
+  /* ==================== 快捷导航（纯入口，不计入连通性判定） ==================== */
+  var QUICK_NAV = [
+    { name: '超划算光语api大模型中转站', url: 'https://api.gyapi.xyz', domain: 'api.gyapi.xyz', badge: '光', color: '#7c3aed' },
+    { name: 'VPN机场2元包月100G', url: 'https://xn--9kqz23b19z.com/#/register?code=rvXuDJ94', domain: 'xn--9kqz23b19z.com', badge: 'V', color: '#0ea5e9' }
+  ];
+
+  function renderQuickNav() {
+    var box = el('quick-nav');
+    if (!box) return;
+    var frag = document.createDocumentFragment();
+    QUICK_NAV.forEach(function (q) {
+      var a = document.createElement('a');
+      a.className = 'qn-item';
+      a.href = q.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.title = q.name + ' — ' + q.url;
+
+      a.appendChild(buildFavicon({ domain: q.domain, badge: q.badge, color: q.color }));
+
+      var info = document.createElement('span');
+      info.className = 'qn-info';
+      var nm = document.createElement('span');
+      nm.className = 'qn-name';
+      nm.textContent = q.name;
+      var dm = document.createElement('span');
+      dm.className = 'qn-domain';
+      dm.textContent = q.domain;
+      info.appendChild(nm);
+      info.appendChild(dm);
+      a.appendChild(info);
+
+      var open = document.createElement('span');
+      open.className = 'qn-open';
+      open.textContent = '打开 ↗';
+      a.appendChild(open);
+
+      frag.appendChild(a);
+    });
+    box.appendChild(frag);
+  }
+
+  /* ==================== 启动：首屏同步渲染结构，网络任务延后 ==================== */
+  var booted = false;
+  function realBoot() {
+    if (booted) return;
+    booted = true;
+    initTheme();
+    renderHeroMeta();
+    var sub = el('hero-sub');
+    if (sub) {
+      if (P.env) sub.textContent = '当前环境：' + P.env + (P.region ? ' · ' + regionName(P.region) : '') + (P.node ? ' · 节点 ' + P.node : '');
+      else sub.textContent = '代理链路 · 出口 IP · 站点连通性 · 系统与指纹';
+    }
+    renderQuickNav();
+    renderSiteList();
+    renderLink();
+    sysInfo();
+    var retest = el('btn-retest');
+    if (retest) retest.addEventListener('click', function () { runSiteTest(); });
+
+    // 注意：不能用 requestAnimationFrame 调度 —— 窗口在后台/被遮挡时 rAF 会暂停，
+    // 检测页会一直停在"检测中"。用 setTimeout 保证后台窗口也能跑完检测。
+    setTimeout(function () {
+      // 网络可用性先入队（3 个），站点探测紧随其后，共享并发探测池
+      runNetCheck();
+      runSiteTest();
+      fetchEgressIp().then(function (res) {
+        if (res) showIp(res);
+        else showIpFail();
+      }, showIpFail);
+    }, 0);
+    // Canvas / WebGL 指纹计算稍后执行，避免占用首屏与网络启动时机
+    setTimeout(fpInfo, 40);
+  }
+
+  function boot() {
+    // 关键（v2.5.0）：环境浏览器首次打开本页时，CDP 还没注入指纹；
+    // 此时如果立刻加载 11 个站点 favicon 等外部资源，页面 load 会被拖住 → reload 注入指纹要等 3s+。
+    // 所以指纹未注入前只显示占位，不发起任何外部请求；reload 后指纹脚本已挂载（__mirageFpApplied），
+    // 立即正常启动。普通浏览器直接打开本页时 1.2s 后也会正常启动。
+    if (window.__mirageFpApplied) { realBoot(); return; }
+    var sub0 = el('hero-sub');
+    if (sub0) sub0.textContent = '正在初始化隔离环境…';
+    setTimeout(function () { if (!booted) realBoot(); }, 1200);
+  }
+
+  boot();
 })();
 </script>
 </body>
