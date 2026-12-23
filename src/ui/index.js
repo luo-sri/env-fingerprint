@@ -19,6 +19,32 @@ let updateInfo = null; // 最近一次检查到的更新信息
 let updatePrepared = false; // 更新包是否已下载并准备就绪
 let fallbackCtx = null; // 降级确认弹窗上下文 { profileId, result, kind, retry }
 let renderScheduled = false;
+let closeAskOpen = false;
+let activeNodeModalId = null;
+let currentUiLanguage = 'zh-CN';
+
+function uiLang() {
+  const s = (appSettings && (appSettings.uiLanguage || appSettings.defaultLanguage)) || 'zh-CN';
+  return s === 'auto' || !s ? 'zh-CN' : s;
+}
+
+function applyUiLanguage(lang) {
+  currentUiLanguage = lang || 'zh-CN';
+  if (window.MirageI18n) window.MirageI18n.setLanguage(currentUiLanguage);
+  // 重新渲染动态内容并翻译
+  try { if (typeof renderList === 'function') renderList(); } catch (e) {}
+  try {
+    if (selectedProfileId) {
+      const p = profileList.find(x => x.id === selectedProfileId);
+      if (p) renderDetail(p);
+    }
+  } catch (e) {}
+  try { if (typeof refreshCoreStatus === 'function') refreshCoreStatus(); } catch (e) {}
+}
+
+function trKey(k) {
+  return (window.MirageI18n && window.MirageI18n.t) ? window.MirageI18n.t(k) : k;
+}
 
 /** 合并同一帧内的多次重绘请求（避免检测状态更新时反复重建整个列表） */
 function scheduleRender() {
@@ -301,9 +327,18 @@ function showView(name) {
 
 // ---- 主题 ----
 function applyTheme(theme) {
-  currentTheme = theme;
-  document.body.dataset.theme = theme;
-  document.body.className = 'theme-' + theme;
+  currentTheme = theme || 'auto';
+  document.body.dataset.theme = currentTheme;
+  document.body.className = 'theme-' + currentTheme;
+  // 三态图标：亮色太阳 / 暗色月亮 / 跟随系统显示器（CSS 按 body[data-theme] 切换）
+  const btn = $('#btn-theme');
+  if (btn) {
+    const label = { auto: '跟随系统', light: '亮色', dark: '暗色' }[currentTheme] || '跟随系统';
+    btn.title = '切换主题（当前：' + trKey(label) + '，点击切到' + trKey({ auto: '亮色', light: '暗色', dark: '跟随系统' }[currentTheme] || '') + '）';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  const sel = $('#set-theme');
+  if (sel && sel.value !== currentTheme) sel.value = currentTheme;
 }
 
 async function cycleTheme() {
@@ -358,28 +393,35 @@ function renderSyncProgress(data) {
     '</div>';
 }
 
-// ---- 内置代理内核状态（v2.3.0）----
+// ---- 内置代理内核状态（v2.6：移除易误触的「停止」按钮；只提供安全的「重启/启动内核」）----
 async function refreshCoreStatus() {
   const el = $('#core-status');
   if (!el) return;
   try {
     const r = await api.invoke('proxypool:coreStatus');
     if (r.running) {
-      el.innerHTML = '<span style="color:#6afa6a; font-weight:600;">● 内置内核运行中</span>' +
+      el.innerHTML = '<span style="color:#16a34a; font-weight:600;">● 内置内核运行中</span>' +
         '<span>本地端口 ' + r.mixedPort + '</span>' +
         (r.egressIp ? '<span>出口 IP ' + esc(r.egressIp) + '</span>' : '') +
-        '<button id="btn-core-stop" class="action-btn" style="font-size:10px;padding:2px 8px;">停止</button>';
-      const stopBtn = $('#btn-core-stop');
-      if (stopBtn) stopBtn.addEventListener('click', async () => {
-        await api.invoke('proxypool:coreStop');
-        toast('内置内核已停止', 'ok');
-        refreshCoreStatus();
-      });
+        '<button id="btn-core-restart" class="action-btn" style="font-size:10px;padding:2px 8px;">↻ 重启内核</button>';
     } else if (r.binaryReady) {
-      el.innerHTML = '<span style="color:var(--text-dim);">○ 内置内核未运行（v' + esc(r.version) + ' 已就绪）</span>';
+      el.innerHTML = '<span style="color:var(--text-dim);">○ 内置内核未运行（v' + esc(r.version) + ' 已就绪）</span>' +
+        '<button id="btn-core-restart" class="action-btn" style="font-size:10px;padding:2px 8px;color:var(--accent);border-color:var(--accent);">▶ 启动内核</button>';
     } else {
       el.innerHTML = '<span style="color:var(--text-dim);">○ 内置内核未下载（导入订阅时自动下载）</span>';
     }
+    const restartBtn = $('#btn-core-restart');
+    if (restartBtn) restartBtn.addEventListener('click', async () => {
+      restartBtn.disabled = true;
+      restartBtn.textContent = '处理中…';
+      try {
+        const rr = await api.invoke('proxypool:coreRestart');
+        if (rr && rr.ok) toast('内置内核已重启（端口 ' + rr.mixedPort + '）', 'ok');
+        else toast('内核启动失败：' + ((rr && rr.error) || '未知错误'), 'err');
+      } catch (e) { toast('内核启动异常：' + e, 'err'); }
+      refreshCoreStatus();
+      loadProxyPool();
+    });
   } catch (e) {
     el.innerHTML = '';
   }
@@ -409,6 +451,8 @@ async function init() {
   try {
     const s = await api.invoke('settings:get');
     appSettings = s || {};
+    if (!appSettings.uiLanguage) appSettings.uiLanguage = (appSettings.defaultLanguage && appSettings.defaultLanguage !== 'auto') ? appSettings.defaultLanguage : 'zh-CN';
+    applyUiLanguage(uiLang());
     if (s.theme) applyTheme(s.theme);
     if (!s.welcomed) {
       $('#welcome-modal').classList.remove('hidden');
@@ -419,7 +463,30 @@ async function init() {
 
   // 窗口控制
   $('#btn-min').addEventListener('click', () => api.invoke('window:minimize'));
-  $('#btn-close').addEventListener('click', () => api.invoke('window:close'));
+  $('#btn-close').addEventListener('click', async () => {
+    try {
+      const r = await api.invoke('window:close');
+      if (r && r.action === 'ask') openCloseAskModal();
+    } catch (e) {}
+  });
+  // 关闭询问弹窗（需求11）
+  function openCloseAskModal() {
+    if (closeAskOpen) return;
+    closeAskOpen = true;
+    const cb = $('#close-ask-remember');
+    if (cb) cb.checked = false;
+    $('#close-ask-modal').classList.remove('hidden');
+    if (window.MirageI18n) window.MirageI18n.apply($('#close-ask-modal'));
+  }
+  async function answerCloseAsk(action) {
+    const remember = !!($('#close-ask-remember') && $('#close-ask-remember').checked);
+    await api.invoke('window:closeAction', { action, remember }).catch(() => {});
+    closeAskOpen = false;
+    $('#close-ask-modal').classList.add('hidden');
+  }
+  $('#btn-close-minimize').addEventListener('click', () => answerCloseAsk('minimize'));
+  $('#btn-close-quit').addEventListener('click', () => answerCloseAsk('quit'));
+  if (api.on) api.on('window:closeAsk', () => openCloseAskModal());
   const setMaximizedUi = (flag) => {
     const btn = $('#btn-max');
     if (!btn) return;
@@ -818,14 +885,20 @@ async function init() {
     btn.textContent = '🔍 检测 IP';
   });
 
-  // ===== v2.4 详情页代理操作 =====
-  // 换 IP：一键切换本环境节点并重启浏览器，回显新出口 IP
-  $('#btn-detail-switch-ip').addEventListener('click', () => {
+  // ===== v2.6 详情页操作：启动环境 / 统一换 IP 弹窗 =====
+  // 详情页内直接启动当前环境（无需返回列表）
+  $('#btn-detail-launch').addEventListener('click', async () => {
     if (!selectedProfileId) { toast('无当前环境', 'err'); return; }
-    doQuickSwitchIp(selectedProfileId);
+    const id = selectedProfileId;
+    if (runningProfiles.has(id)) { toast('该环境已在运行中'); return; }
+    const btn = $('#btn-detail-launch');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 启动中…'; }
+    await handleAction('launch', id);
+    const p = profileList.find(pp => pp.id === id);
+    if (p) renderDetail(p);
   });
-  // 选节点：为该环境单独指定订阅节点（一环境一独立出口 IP）
-  $('#btn-detail-nodes').addEventListener('click', () => {
+  // 换 IP / 选节点（统一入口：用户自选节点，或点随机更换）
+  $('#btn-detail-switch-ip').addEventListener('click', () => {
     if (!selectedProfileId) { toast('无当前环境', 'err'); return; }
     openNodeModal(selectedProfileId);
   });
@@ -882,15 +955,7 @@ async function init() {
     btn.disabled = false;
   });
 
-  // 更换代理（v2.2.6）：打开弹窗 → 选择海外/全部 → 自动测试切换
-  $('#btn-switch-proxy').addEventListener('click', () => {
-    if (!selectedProfileId) { toast('\u65e0\u5f53\u524d\u73af\u5883', 'err'); return; }
-    $('#switch-proxy-result').innerHTML = '';
-    $('#switch-proxy-modal').classList.remove('hidden');
-  });
-  $('#btn-switch-proxy-close').addEventListener('click', () => $('#switch-proxy-modal').classList.add('hidden'));
-  $('#btn-switch-overseas').addEventListener('click', () => doSwitchProxy('overseas'));
-  $('#btn-switch-all').addEventListener('click', () => doSwitchProxy('all'));
+  // 更换代理弹窗已合并进统一「换IP / 选节点」弹窗（v2.6 需求9），旧按钮/事件不再绑定
 
   async function doSwitchProxy(region) {
     const resultEl = $('#switch-proxy-result');
@@ -1247,7 +1312,8 @@ function renderList() {
     const isRunning = runningProfiles.has(p.id);
     const card = document.createElement('div');
     card.className = 'profile-card' + (isRunning ? ' running' : '');
-    const uaPart = (p.fingerprint && p.fingerprint.userAgent) ? (p.fingerprint.userAgent.split('Chrome/')[1] || p.fingerprint.userAgent) : 'N/A';
+    const uaRaw = (p.fingerprint && p.fingerprint.userAgent) || '';
+    const uaPart = uaRaw.includes('Chrome/') ? 'Chrome/' + uaRaw.split('Chrome/')[1].split(' ')[0] : (uaRaw ? short(uaRaw, 24) : 'N/A');
     const tz = (p.fingerprint && p.fingerprint.timezone) ? tzToCn(p.fingerprint.timezone) : 'N/A';
     const proxyInfo = formatProxyDisplay(p);
     const proxyDisplay = proxyInfo.ip ? (proxyInfo.text + ' · ' + proxyInfo.ip) : proxyInfo.text;
@@ -1294,6 +1360,7 @@ function renderList() {
       handleAction(action, id);
     });
   });
+  if (window.MirageI18n) window.MirageI18n.apply(container);
 }
 
 async function handleAction(action, id) {
@@ -1307,10 +1374,9 @@ async function handleAction(action, id) {
   }
 
   if (action === 'switchProxy') {
-    // v2.4：直接换 IP（订阅节点 → 换节点；明文代理 → 重新取证选代理）
-    // 有订阅时不需要用户再选地区，一键换；没订阅或失败才退回旧弹窗引导
+    // v2.6（需求9）：换 IP 不再自动替用户切换 —— 弹窗让用户选节点或点「随机更换可用 IP」
     selectedProfileId = id;
-    doQuickSwitchIp(id);
+    openNodeModal(id);
     return;
   }
 
@@ -1517,63 +1583,162 @@ function renderDetailProxy(profile) {
     '<div class="pp-verdict ' + verdictCls + '">' + esc(verdictTxt) + '</div>';
 }
 
-/** 打开环境节点选择弹窗 */
+/** 判断环境是否走订阅内核通道 */
+function isCoreProfile(profile) {
+  const px = (profile && profile.proxy) || {};
+  if (!px.mode || px.mode === 'none') return false;
+  if (px.channel && px.channel.kind === 'core') return true;
+  const e = (px.pool && px.pool[0]) || null;
+  if (e && e.source === 'subscription') return true;
+  if (px.mode === 'ai') return true;
+  return false;
+}
+
+/** 统一「换 IP / 选节点」弹窗（v2.6 需求9）：自选节点 或 随机更换可用 IP */
 async function openNodeModal(id) {
   const modal = $('#node-modal');
   const listEl = $('#node-list');
   const curEl = $('#node-current');
-  if (!modal) return;
-  curEl.textContent = '加载节点并测速中…（约 2 秒）';
-  listEl.innerHTML = '<div style="padding:16px; font-size:12px; color:var(--text-dim);">正在探测每个节点的连通性与延迟…</div>';
-  $('#node-result').innerHTML = '';
+  const resEl = $('#node-result');
+  const searchRow = $('#node-search-row');
+  if (!modal || !listEl) return;
+  const profile = profileList.find(p => p.id === id);
+  if (!profile) { toast('环境不存在', 'err'); return; }
+  activeNodeModalId = id;
+  const core = isCoreProfile(profile);
+  const titleEl = modal.querySelector('.modal-header h2');
+  if (titleEl) titleEl.textContent = core ? '🔄 换 IP / 选择节点' : '🔄 换 IP / 选择代理';
+  curEl.textContent = '加载可用' + (core ? '节点' : '代理') + '并测速中…（约 2 秒）';
+  listEl.innerHTML = '<div style="padding:16px; font-size:12px; color:var(--text-dim);">正在探测可用' + (core ? '节点' : '代理') + '的连通性与延迟…</div>';
+  resEl.innerHTML = '';
+  const searchEl = $('#node-search');
+  if (searchEl) searchEl.value = '';
   modal.classList.remove('hidden');
+  if (window.MirageI18n) window.MirageI18n.apply(modal);
+
+  // 随机按钮：用户明确点击"随机更换"才切换
+  const randomBtn = $('#btn-node-random');
+  if (randomBtn) {
+    randomBtn.onclick = async () => {
+      randomBtn.disabled = true;
+      const oldTxt = randomBtn.textContent;
+      randomBtn.textContent = '⏳ 正在随机更换可用 IP…';
+      resEl.innerHTML = '<span style="color:var(--text-dim);">正在从可用' + (core ? '节点' : '代理') + '中随机验证并切换…</span>';
+      try {
+        const r = await api.invoke('profiles:switchProxy', id, core ? { random: true } : { preferCore: false, random: true, randomPlain: true });
+        if (r && r.ok) {
+          if (r.profile) {
+            const idx = profileList.findIndex(x => x.id === id);
+            if (idx >= 0) profileList[idx] = r.profile;
+          }
+          proxyStatus[id] = { mode: core ? 'core' : 'pool', usable: true, egressIp: r.egressIp || '', node: r.node || '', region: r.region || '', detail: null };
+          renderList();
+          if (selectedProfileId === id && r.profile) renderDetail(r.profile);
+          resEl.innerHTML = '✅ 已随机切换到 <b>' + esc(r.node || '可用节点') + '</b>' +
+            (r.region ? ' [' + esc(regionLabel(r.region)) + ']' : '') +
+            (r.egressIp ? '，当前出口 IP <b>' + esc(r.egressIp) + '</b>' : '') +
+            (r.restarted ? '（浏览器已重启生效）' : '');
+          toast('✓ 已随机换 IP：' + (r.egressIp || r.node || '已切换'), 'ok');
+          setTimeout(() => { $('#node-modal').classList.add('hidden'); }, 1200);
+        } else {
+          const msg = (r && r.error) || '切换失败';
+          resEl.innerHTML = '❌ ' + esc(msg) + (r && r.needSubscription ? '<br><span style="font-size:11px;">请先在「设置 → IP 代理池 → 导入订阅」导入订阅。</span>' : '');
+          toast('换 IP 失败：' + msg, 'err');
+        }
+      } catch (e) {
+        resEl.innerHTML = '❌ 异常：' + esc(String(e));
+      }
+      randomBtn.disabled = false;
+      randomBtn.textContent = oldTxt;
+    };
+  }
+
   try {
-    const r = await api.invoke('profiles:proxyNodes', id, { probe: true });
-    if (!r.ok) {
-      curEl.innerHTML = '';
-      listEl.innerHTML = '<div style="padding:16px; font-size:12px; color:var(--text-dim); line-height:1.8;">' +
-        esc(r.error || '无法获取节点') +
-        (r.needSubscription ? '<br><br>请先在「设置 → IP 代理池 → 📡 导入订阅」导入机场订阅，订阅节点才能给每个环境分配独立海外 IP。' : '') +
-        '</div>';
+    if (core) {
+      const r = await api.invoke('profiles:proxyNodes', id, { probe: true });
+      if (!r.ok) {
+        curEl.innerHTML = '';
+        listEl.innerHTML = '<div style="padding:16px; font-size:12px; color:var(--text-dim); line-height:1.8;">' +
+          esc(r.error || '无法获取节点') +
+          (r.needSubscription ? '<br><br>请先在「设置 → IP 代理池 → 📡 导入订阅」导入机场订阅，订阅节点才能给每个环境分配独立海外 IP。' : '') +
+          '</div>';
+        return;
+      }
+      const alive = r.nodes.filter(n => n.latency !== -1).length;
+      curEl.innerHTML = '当前节点：<b>' + esc(r.current || '（未指定，系统自动分配）') + '</b>　共 ' +
+        r.nodes.length + ' 个节点，本次测速可达 <b>' + alive + '</b> 个';
+      // 排序：当前节点置顶 → 可达优先 → 延迟升序（不可达排最后）
+      const sorted = r.nodes.slice().sort((a, b) => {
+        if (a.current !== b.current) return a.current ? -1 : 1;
+        const au = a.latency === -1 ? 1 : 0, bu = b.latency === -1 ? 1 : 0;
+        if (au !== bu) return au - bu;
+        return (a.latency || 9999) - (b.latency || 9999);
+      });
+      const render = (kw) => {
+        const kwLow = (kw || '').toLowerCase();
+        const list = sorted.filter(n => !kwLow || n.name.toLowerCase().includes(kwLow) || (n.region || '').toLowerCase().includes(kwLow));
+        listEl.innerHTML = list.length ? list.map(n => {
+          const bad = n.latency === -1;
+          return '<div class="node-item' + (n.current ? ' current' : '') + '" data-node="' + esc(n.name) + '">' +
+            '<span class="ni-status" style="color:' + (bad ? 'var(--danger,#f66)' : 'var(--ok,#16a34a)') + ';font-weight:600;margin-right:6px;">' + (bad ? '✗' : '✓') + '</span>' +
+            '<span class="ni-name">' + esc(n.name) + '</span>' +
+            '<span class="ni-tag" style="font-variant-numeric:tabular-nums;">' + (bad ? '超时' : n.latency + 'ms') + '</span>' +
+            (n.region ? '<span class="ni-tag">' + esc(regionLabel(n.region)) + '</span>' : '') +
+            (n.usedByOthers > 0 ? '<span class="ni-tag">其他 ' + n.usedByOthers + ' 个环境在用</span>' : '') +
+            (n.current ? '<span class="ni-tag cur">当前</span>' : '') +
+          '</div>';
+        }).join('') : '<div style="padding:12px; font-size:12px; color:var(--text-dim);">没有匹配的节点</div>';
+        listEl.querySelectorAll('.node-item').forEach(item => {
+          item.addEventListener('click', () => doSetNode(id, item.dataset.node));
+        });
+      };
+      render('');
+      if (searchEl) searchEl.oninput = () => render(searchEl.value);
       return;
     }
-    const alive = r.nodes.filter(n => n.latency !== -1).length;
-    curEl.innerHTML = '当前节点：<b>' + esc(r.current || '（未指定，系统自动分配）') + '</b>　共 ' +
-      r.nodes.length + ' 个节点，本次测速可达 <b>' + alive + '</b> 个';
-    // 排序：当前节点置顶 → 可达优先 → 延迟升序（不可达排最后）
-    const sorted = r.nodes.slice().sort((a, b) => {
-      if (a.current !== b.current) return a.current ? -1 : 1;
-      const au = a.latency === -1 ? 1 : 0, bu = b.latency === -1 ? 1 : 0;
-      if (au !== bu) return au - bu;
-      return (a.latency || 9999) - (b.latency || 9999);
+
+    // 明文代理环境：列出代理池中其他候选（排除当前正在使用的 host:port）
+    const fr = await api.invoke('profiles:fallbackCandidates', id);
+    let candidates = (fr && fr.ok && fr.candidates) || [];
+    // 若当初选的是 subscription 但内核没订阅（异常回退），也把池里的订阅节点一并展示
+    if (!candidates.length) {
+      try {
+        const poolData = await api.invoke('proxypool:get');
+        const cur = (profile.proxy && profile.proxy.channel && profile.proxy.channel.upstream) || (profile.proxy && profile.proxy.fixed) || {};
+        candidates = (poolData.proxies || []).filter(p => p && p.host && p.port && !(p.host === cur.host && p.port === cur.port)).slice(0, 40)
+          .map(p => ({ host: p.host, port: p.port, scheme: p.scheme || 'http', name: p.name || (p.host + ':' + p.port), region: p.region || '', source: p.source || 'ai', latency: -1 }));
+      } catch (e) {}
+    }
+    const curNode = (profile.proxy && profile.proxy.channel && profile.proxy.channel.node) || (profile.proxy && profile.proxy.fixed && profile.proxy.fixed.host ? profile.proxy.fixed.host + ':' + profile.proxy.fixed.port : '') || '—';
+    curEl.innerHTML = '当前代理：<b>' + esc(curNode) + '</b>　代理池候选 <b>' + candidates.length + '</b> 个（点击即可切换并验证出口 IP）';
+    const sortedPlain = candidates.slice().sort((a, b) => {
+      const aa = (a.latency == null || a.latency < 0) ? 1 : 0, bb = (b.latency == null || b.latency < 0) ? 1 : 0;
+      return (aa - bb) || ((a.latency || 9999) - (b.latency || 9999));
     });
-    const render = (kw) => {
-      const kwLow = (kw || '').toLowerCase();
-      const list = sorted.filter(n => !kwLow || n.name.toLowerCase().includes(kwLow) || (n.region || '').toLowerCase().includes(kwLow));
+    const renderPlain = (kw) => {
+      const k = (kw || '').toLowerCase();
+      const list = sortedPlain.filter(n => !k || String(n.name || '').toLowerCase().includes(k) || String(n.host || '').includes(k) || String(n.region || '').toLowerCase().includes(k));
       listEl.innerHTML = list.length ? list.map(n => {
-        const bad = n.latency === -1;
-        return '<div class="node-item' + (n.current ? ' current' : '') + '" data-node="' + esc(n.name) + '">' +
-          '<span class="ni-status" style="color:' + (bad ? 'var(--fail,#f66)' : 'var(--ok,#3c6)') + ';font-weight:600;margin-right:6px;">' + (bad ? '✗' : '✓') + '</span>' +
-          '<span class="ni-name">' + esc(n.name) + '</span>' +
-          '<span class="ni-tag" style="font-variant-numeric:tabular-nums;">' + (bad ? '超时' : n.latency + 'ms') + '</span>' +
-          (n.region ? '<span class="ni-tag">' + esc(n.region) + '</span>' : '') +
-          (n.usedByOthers > 0 ? '<span class="ni-tag">其他 ' + n.usedByOthers + ' 个环境在用</span>' : '') +
-          (n.current ? '<span class="ni-tag cur">当前</span>' : '') +
+        const lat = (n.latency == null || n.latency < 0) ? '待验证' : (n.latency + 'ms');
+        const src = n.source === 'subscription' ? '订阅' : '免费';
+        return '<div class="node-item" data-host="' + esc(n.host) + '" data-port="' + esc(n.port) + '">' +
+          '<span class="ni-status" style="color:var(--accent);margin-right:6px;">●</span>' +
+          '<span class="ni-name">' + esc(n.name || (n.host + ':' + n.port)) + '</span>' +
+          '<span class="ni-tag">' + esc(n.host + ':' + n.port) + '</span>' +
+          '<span class="ni-tag">' + esc(src) + '</span>' +
+          (n.region ? '<span class="ni-tag">' + esc(regionLabel(n.region)) + '</span>' : '') +
+          '<span class="ni-tag">' + lat + '</span>' +
         '</div>';
-      }).join('') : '<div style="padding:12px; font-size:12px; color:var(--text-dim);">没有匹配的节点</div>';
+      }).join('') : '<div style="padding:12px; font-size:12px; color:var(--text-dim);">代理池暂无可选代理，请先到「IP 代理池」同步或导入订阅。</div>';
       listEl.querySelectorAll('.node-item').forEach(item => {
-        item.addEventListener('click', () => doSetNode(id, item.dataset.node));
+        item.addEventListener('click', () => doSetPlainProxy(id, item.dataset.host, parseInt(item.dataset.port, 10) || 0));
       });
     };
-    render('');
-    const searchEl = $('#node-search');
-    if (searchEl) {
-      searchEl.value = '';
-      searchEl.oninput = () => render(searchEl.value);
-    }
+    renderPlain('');
+    if (searchEl) searchEl.oninput = () => renderPlain(searchEl.value);
   } catch (e) {
     curEl.textContent = '';
-    listEl.innerHTML = '<div style="padding:12px; color:#ff8888; font-size:12px;">加载失败：' + esc(String(e)) + '</div>';
+    listEl.innerHTML = '<div style="padding:12px; color:var(--danger); font-size:12px;">加载失败：' + esc(String(e)) + '</div>';
   }
 }
 
@@ -1600,10 +1765,36 @@ async function doSetNode(id, nodeName) {
       toast('✓ 节点已切换：' + (r.egressIp || nodeName), 'ok');
       setTimeout(() => { const m = $('#node-modal'); if (m) m.classList.add('hidden'); }, 1200);
     } else {
-      if (resultEl) resultEl.innerHTML = '❌ ' + esc(r.error || '切换失败') + (r.needFallback ? '<br><span style="font-size:11px;color:var(--text-dim);">该节点不可用，已保持原节点未自动切换。' + (appSettings.autoFallbackEnabled === true ? '请在弹窗中确认是否降级。' : '可在 设置 → 常规 开启「自动降级可用节点」，或手动选择其他节点。') + '</span>' : '');
+      if (resultEl) resultEl.innerHTML = '❌ ' + esc(r.error || '切换失败') + (r.needFallback ? '<br><span style="font-size:11px;color:var(--text-dim);">该节点不可用，已保持原节点未自动切换。请选择其他可用节点。</span>' : '');
       if (r.needFallback && appSettings.autoFallbackEnabled === true) {
         handleFallback(id, Object.assign({}, r, { kind: 'core' }), () => { const m = $('#node-modal'); if (m) m.classList.add('hidden'); });
       }
+    }
+  } catch (e) {
+    if (resultEl) resultEl.innerHTML = '❌ 异常：' + esc(String(e));
+  }
+}
+
+/** 切换明文代理（代理池候选）并验证出口 IP */
+async function doSetPlainProxy(id, host, port) {
+  const resultEl = $('#node-result');
+  if (!host || !port) return;
+  if (resultEl) resultEl.innerHTML = '⚙ 正在验证并切换到 ' + esc(host + ':' + port) + '…';
+  try {
+    const r = await api.invoke('profiles:applyFallback', id, { kind: 'plain', host, port });
+    if (r && r.ok) {
+      if (r.profile) {
+        const idx = profileList.findIndex(x => x.id === id);
+        if (idx >= 0) profileList[idx] = r.profile;
+      }
+      proxyStatus[id] = { mode: 'pool', usable: true, egressIp: r.egressIp || '', node: r.node || (host + ':' + port), region: r.region || '', detail: null };
+      renderList();
+      if (selectedProfileId === id && r.profile) renderDetail(r.profile);
+      if (resultEl) resultEl.innerHTML = '✅ 已切换到 <b>' + esc(r.node || (host + ':' + port)) + '</b>' + (r.egressIp ? '，出口 IP <b>' + esc(r.egressIp) + '</b>' : '') + (r.restarted ? '（浏览器已重启）' : '');
+      toast('✓ 已切换代理：' + (r.egressIp || host + ':' + port), 'ok');
+      setTimeout(() => { const m = $('#node-modal'); if (m) m.classList.add('hidden'); }, 1200);
+    } else {
+      if (resultEl) resultEl.innerHTML = '❌ ' + esc((r && r.error) || '切换失败');
     }
   } catch (e) {
     if (resultEl) resultEl.innerHTML = '❌ 异常：' + esc(String(e));
@@ -1640,12 +1831,24 @@ function renderDetail(profile) {
 
   // v2.4：代理通道面板（独立 IP 状态一眼可见）
   renderDetailProxy(profile);
+
+  // 详情页启动按钮状态（v2.6 需求9：无需退出详情即可启动）
+  const launchBtn = $('#btn-detail-launch');
+  if (launchBtn) {
+    const running = runningProfiles.has(profile.id);
+    launchBtn.disabled = running;
+    launchBtn.textContent = running ? '● 运行中' : '▶ 启动环境';
+    launchBtn.style.opacity = running ? '0.65' : '';
+  }
+  if (window.MirageI18n) window.MirageI18n.apply($('#view-detail'));
 }
 
 // ---- 确认弹窗 ----
-function showConfirm(title, message, callback) {
+function showConfirm(title, message, callback, okText) {
   $('#confirm-title').textContent = title;
   $('#confirm-message').textContent = message;
+  const okBtn = $('#btn-confirm-ok');
+  if (okBtn) okBtn.textContent = okText || '确认';
   confirmCallback = callback;
   $('#confirm-modal').classList.remove('hidden');
 }
@@ -1841,8 +2044,10 @@ async function loadSettings() {
   try {
     const s = await api.invoke('settings:get');
     appSettings = s || {};
+    const uiLang = appSettings.uiLanguage || ((appSettings.defaultLanguage && appSettings.defaultLanguage !== 'auto') ? appSettings.defaultLanguage : 'zh-CN');
     $('#set-theme').value = s.theme || 'auto';
-    $('#set-language').value = s.defaultLanguage || 'auto';
+    $('#set-language').value = ['zh-CN', 'zh-TW', 'en-US', 'ja', 'ko', 'de', 'fr', 'es', 'ru'].includes(uiLang) ? uiLang : 'zh-CN';
+    $('#set-close-action').value = s.closeAction || 'ask';
     $('#set-timezone').value = s.defaultTimezone || 'auto';
     $('#set-proxy-mode').value = s.proxyMode || 'none';
     $('#set-net-test-host').value = s.netTestHost || 'example.com';
@@ -1867,13 +2072,14 @@ async function loadSettings() {
   // Chrome 检测
   try {
     const check = await api.invoke('chrome:check');
-    $('#chrome-status-text').textContent = check.available ? '\u2713 \u5df2\u5b89\u88c5' : '\u2717 \u672a\u68c0\u6d4b\u5230';
+    $('#chrome-status-text').textContent = check.available ? '\u2713 \u5df2\u5c31\u7eea' : '\u2717 \u672a\u68c0\u6d4b\u5230';
     $('#chrome-path-text').textContent = check.path || '-';
     $('#chrome-version-text').textContent = check.version || '-';
   } catch (e) {}
 
   // 代理池
   await loadProxyPool();
+  if (window.MirageI18n) window.MirageI18n.apply($('#settings-modal'));
 }
 
 function updateProxyModeUI(mode) {
@@ -1885,13 +2091,26 @@ function updateProxyModeUI(mode) {
 
 function initSettings() {
   // 设置变更自动保存
-  ['set-theme', 'set-language', 'set-timezone', 'set-proxy-mode', 'set-net-test-host'].forEach(id => {
+  ['set-theme', 'set-language', 'set-timezone', 'set-proxy-mode', 'set-net-test-host', 'set-close-action'].forEach(id => {
     $('#' + id).addEventListener('change', async (e) => {
-      const key = { 'set-theme': 'theme', 'set-language': 'defaultLanguage', 'set-timezone': 'defaultTimezone', 'set-proxy-mode': 'proxyMode', 'set-net-test-host': 'netTestHost' }[id];
+      const key = { 'set-theme': 'theme', 'set-language': 'uiLanguage', 'set-timezone': 'defaultTimezone', 'set-proxy-mode': 'proxyMode', 'set-net-test-host': 'netTestHost', 'set-close-action': 'closeAction' }[id];
       const s = await api.invoke('settings:get');
-      await api.invoke('settings:set', Object.assign(s, { [key]: e.target.value }));
+      const saved = await api.invoke('settings:set', Object.assign(s, { [key]: e.target.value }));
+      appSettings = saved || appSettings;
       if (key === 'theme') applyTheme(e.target.value);
       if (key === 'proxyMode') updateProxyModeUI(e.target.value);
+      if (key === 'uiLanguage') {
+        // v2.6（需求10）：界面语言真实生效（立即翻译整个界面）
+        appSettings.uiLanguage = e.target.value;
+        applyUiLanguage(e.target.value);
+        if (window.MirageI18n) window.MirageI18n.apply($('#settings-modal'));
+        toast({ 'zh-CN': '界面语言已切换为简体中文', 'zh-TW': '介面語言已切換為繁體中文', 'en-US': 'Interface language switched to English', 'ja': '表示言語を日本語に切り替えました', 'ko': '인터페이스 언어가 한국어로 변경되었습니다', 'de': 'Oberflächensprache auf Deutsch umgestellt', 'fr': 'Langue de l\'interface : français', 'es': 'Idioma de la interfaz: español', 'ru': 'Язык интерфейса: русский' }[e.target.value] || '界面语言已切换', 'ok');
+        return;
+      }
+      if (key === 'closeAction') {
+        toast(e.target.value === 'ask' ? '关闭行为：每次询问' : (e.target.value === 'minimize' ? '关闭行为：最小化到后台（托盘）' : '关闭行为：彻底退出应用'), 'ok');
+        return;
+      }
       toast('\u8bbe\u7f6e\u5df2\u4fdd\u5b58', 'ok');
     });
   });
@@ -2054,12 +2273,14 @@ function initSettings() {
       const r = await api.invoke('proxypool:importContent', { content: text, url: $('#subscribe-url').value.trim() });
       if (r.ok) {
         $('#subscribe-result').innerHTML = '<div style="padding:12px; background:rgba(74,222,128,0.1); border-radius:8px;">' +
-          '✅ 导入成功：共 <b>' + (r.added || 0) + '</b> 条订阅代理' + (r.nodeEntries ? '（' + r.nodeEntries + ' 个节点全部入库）' : '') + (r.warning ? '<br><span style="color:var(--warning)">' + esc(r.warning) + '</span>' : '') + '</div>';
-        toast('订阅导入完成，新增 ' + (r.added || 0) + ' 条节点', 'ok');
+          '✅ 导入成功：<b>' + (r.nodeEntries || r.totalNodes || 0) + '</b> 个订阅节点已全部逐个入库（新增 ' + (r.added || 0) + ' 条' + (r.updatedCount ? '，更新 ' + r.updatedCount + ' 条' : '') + '）。' +
+          (r.warning ? '<br><span style="color:var(--warning)">' + esc(r.warning) + '</span>' : '') + '</div>';
+        toast('订阅导入完成：' + (r.nodeEntries || r.totalNodes || 0) + ' 个节点已入库', 'ok');
         $('#subscribe-content').value = '';
+        const srcSel = $('#pool-filter-source'); if (srcSel) srcSel.value = 'subscription';
+        poolPage = 1;
         loadProxyPool();
         refreshCoreStatus();
-        setTimeout(() => $('#subscribe-modal').classList.add('hidden'), 1200);
       } else {
         $('#subscribe-result').innerHTML = '<div style="padding:12px; color:var(--danger);">✗ ' + esc(r.error || '导入失败') + '</div>';
       }
@@ -2086,13 +2307,13 @@ function initSettings() {
         if (r.encryptedCount > 0) {
           html += '<div style="padding:8px 12px; background:rgba(74,124,255,0.1); border-radius:8px; margin-bottom:8px;">🔒 含加密协议节点，将启用<b>内置代理内核</b>自动中转（无需 Clash Verge）</div>';
         }
-        // 节点清单（前 20 个）
+        // 节点清单（v2.6 需求8：显示全部识别到的节点，不再只显示前 20 个）
         if (r.nodes && r.nodes.length) {
-          html += '<div style="max-height:180px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px;">';
-          r.nodes.slice(0, 20).forEach(n => {
-            html += '<div style="padding:3px 0; font-size:12px;">' + (n.type === 'hysteria2' || n.type === 'ss' || n.type === 'trojan' || n.type === 'vmess' || n.type === 'vless' ? '🔒' : '🔓') + ' <b>' + esc(n.type) + '</b> ' + esc(n.name) + ' → ' + esc(n.server) + ':' + n.port + (n.region ? ' <span style="color:var(--accent)">[' + esc(n.region) + ']</span>' : '') + '</div>';
+          html += '<div style="font-size:11px; color:var(--text-dim); margin:6px 0 4px;">全部识别节点（共 ' + r.nodes.length + ' 个，导入时将逐个写入代理池）：</div>';
+          html += '<div style="max-height:200px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px;">';
+          r.nodes.forEach((n, idx) => {
+            html += '<div style="padding:3px 0; font-size:12px;">' + (idx + 1) + '. ' + (n.type === 'hysteria2' || n.type === 'ss' || n.type === 'trojan' || n.type === 'vmess' || n.type === 'vless' ? '🔒' : '🔓') + ' <b>' + esc(n.type) + '</b> ' + esc(n.name) + ' → ' + esc(n.server) + ':' + n.port + (n.region ? ' <span style="color:var(--accent)">[' + esc(n.region) + ']</span>' : '') + '</div>';
           });
-          if (r.nodes.length > 20) html += '<div style="padding:3px 0; color:var(--text-dim);">... 共 ' + r.nodes.length + ' 个节点</div>';
           html += '</div>';
         }
         $('#subscribe-result').innerHTML = html;
@@ -2115,11 +2336,13 @@ function initSettings() {
     try {
       const r = await api.invoke('proxypool:importSubscription', { url });
       if (r.ok) {
-        const nodeTxt = r.nodeEntries ? ('（' + r.nodeEntries + ' 个节点已全部入库）') : '';
-        toast('订阅导入完成，新增 ' + r.added + ' 条「订阅」代理' + nodeTxt, 'ok');
+        const cnt = r.nodeEntries || r.totalNodes || 0;
+        const addedMsg = '订阅导入完成：' + cnt + ' 个节点已全部入库（新增 ' + (r.added || 0) + ' 条' + (r.updatedCount ? '，更新 ' + r.updatedCount + ' 条' : '') + '）';
+        toast(addedMsg, 'ok');
         $('#subscribe-result').innerHTML += '<div style="margin-top:8px; padding:12px; background:rgba(74,222,128,0.1); border-radius:8px;">' +
-          '✅ 已导入 <b>' + r.added + '</b> 条订阅代理' + esc(nodeTxt) + '。' + esc(r.warning || '') + '</div>';
-        $('#subscribe-modal').classList.add('hidden');
+          '✅ 已入库 <b>' + cnt + '</b> 个订阅节点（逐个节点一条记录' + (r.updatedCount ? '，其中更新已有 ' + r.updatedCount + ' 条' : '') + '）。代理池列表已为你切换到「订阅」来源，可直接查看全部节点。<br>' + esc(r.warning || '') + '</div>';
+        const srcSel = $('#pool-filter-source'); if (srcSel) srcSel.value = 'subscription';
+        poolPage = 1;
         loadProxyPool();
         refreshCoreStatus();
       } else {
@@ -2206,11 +2429,104 @@ function initSettings() {
     }
   });
 
+  // 清空当前代理（v2.6 需求4：重置按钮 = 清空；需要免费代理时用户自行点击「同步代理」）
   $('#btn-pool-reset').addEventListener('click', () => {
-    showConfirm('重置代理池', '确定要重置代理池为默认模板吗？当前代理列表将被覆盖。', async () => {
+    showConfirm('清空当前代理', '确定要清空代理池中的全部代理吗？\n\n清空后环境将暂无代理可用；如需免费代理，请点击「🔄 同步代理」重新获取，或点击「📡 导入订阅」导入你的订阅。', async () => {
       const r = await api.invoke('proxypool:reset');
-      if (r.ok) { toast('代理池已重置为 ' + r.count + ' 个模板', 'ok'); loadProxyPool(); }
+      if (r.ok) { toast('已清空当前代理' + (r.removed ? '（移除 ' + r.removed + ' 条）' : ''), 'ok'); loadProxyPool(); }
     });
+  });
+
+  // 清理失效/不可用 IP（v2.6 需求4新增）
+  $('#btn-pool-clean').addEventListener('click', async () => {
+    const btn = $('#btn-pool-clean');
+    if (btn) { btn.disabled = true; btn.textContent = '🧹 清理中...'; }
+    try {
+      const r = await api.invoke('proxypool:cleanFailed');
+      if (r && r.ok) toast(r.removed > 0 ? ('已清理 ' + r.removed + ' 个失效/不可用代理，剩余 ' + r.remain + ' 个') : '没有检测失败或不可用的代理需要清理', 'ok');
+      else toast('清理失败: ' + ((r && r.error) || ''), 'err');
+      loadProxyPool();
+    } catch (e) { toast('清理出错: ' + String(e), 'err'); }
+    if (btn) { btn.disabled = false; btn.textContent = '🧹 清理失效IP'; }
+  });
+
+  // 订阅提示关闭（v2.6 需求16）：当前版本内不再提示，更新版本后再次提示
+  const hintClose = $('#btn-subscribe-hint-close');
+  if (hintClose) hintClose.addEventListener('click', async () => {
+    let ver = appSettings.__version;
+    if (!ver) { try { ver = (await api.invoke('app:version')).version; } catch (e) {} }
+    const s = await api.invoke('settings:get');
+    await api.invoke('settings:set', Object.assign(s, { subscribeHintDismissedVersion: ver || '0' }));
+    appSettings.subscribeHintDismissedVersion = ver || '0';
+    const hintEl = $('#subscribe-hint');
+    if (hintEl) hintEl.classList.add('hidden');
+    toast('已关闭提示，更新版本后会再次提醒', 'ok');
+  });
+
+  // 联系客服：复制 QQ
+  const copyQq = $('#btn-copy-qq');
+  if (copyQq) copyQq.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText('2831392974');
+      toast('已复制客服 QQ：2831392974', 'ok');
+    } catch (e) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = '2831392974'; document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); ta.remove();
+        toast('已复制客服 QQ：2831392974', 'ok');
+      } catch (e2) { toast('复制失败，请手动记录 QQ：2831392974', 'err'); }
+    }
+  });
+
+  // 一键修复运行配置（需求13）：执行前必须确认
+  const repairBtn = $('#btn-repair-runtime');
+  if (repairBtn) repairBtn.addEventListener('click', () => {
+    showConfirm('一键修复运行配置', '将修复内置内核运行配置（清理残留配置/缓存、重启内核并校验出口 IP）。\n\n不会删除或修改你的环境列表、指纹、订阅链接与代理池。\n\n确定开始修复吗？', async () => {
+      const resEl = $('#repair-result');
+      repairBtn.disabled = true; repairBtn.textContent = '⏳ 修复中…';
+      if (resEl) resEl.textContent = '正在修复，请稍候（约 5-15 秒）…';
+      try {
+        const r = await api.invoke('app:repairRuntime');
+        if (resEl) {
+          const steps = (r && r.steps) || [];
+          resEl.innerHTML = (r && r.ok ? '<span style="color:var(--ok);">✓ 修复完成</span>' : '<span style="color:var(--danger);">✗ ' + esc((r && r.error) || '修复失败') + '</span>') +
+            (steps.length ? '<br>' + steps.map(s => '· ' + esc(s)).join('<br>') : '');
+        }
+        toast(r && r.ok ? '运行配置修复完成' : ('修复未完全成功：' + ((r && r.error) || '')), r && r.ok ? 'ok' : 'err');
+        loadProxyPool();
+      } catch (e) {
+        if (resEl) resEl.textContent = '修复异常：' + String(e);
+        toast('修复异常: ' + String(e), 'err');
+      }
+      repairBtn.disabled = false; repairBtn.textContent = '🛠 一键修复';
+    });
+  });
+
+  // 卸载本应用（需求12）
+  const uninstallBtn = $('#btn-uninstall-app');
+  if (uninstallBtn) uninstallBtn.addEventListener('click', () => {
+    const del = !!($('#uninstall-delete-data') && $('#uninstall-delete-data').checked);
+    const msg = del
+      ? '将启动卸载程序，并删除本应用及全部个人数据（环境、指纹、订阅、代理池、设置），不可恢复。\n\n确定继续卸载吗？'
+      : '将启动卸载程序，仅移除应用本体，保留你的个人数据（方便下次安装继续使用）。\n\n确定继续卸载吗？';
+    showConfirm('卸载本应用', msg, async () => {
+      const resEl = $('#uninstall-result');
+      if (resEl) resEl.textContent = '正在启动卸载程序…';
+      try {
+        const r = await api.invoke('app:uninstall', { deleteData: del });
+        if (r && r.ok) {
+          if (resEl) resEl.textContent = '卸载程序已启动，应用即将退出…';
+        } else {
+          const err = (r && r.error) || '启动卸载程序失败';
+          if (resEl) resEl.textContent = '✗ ' + err;
+          toast(err, 'err');
+        }
+      } catch (e) {
+        if (resEl) resEl.textContent = '✗ 卸载异常：' + String(e);
+        toast('卸载异常: ' + String(e), 'err');
+      }
+    }, '确认卸载');
   });
   $('#btn-pool-sync').addEventListener('click', () => {
     showConfirm('同步代理', '将从网络实时获取新鲜代理并验证（已提速，约需 1-2 分钟）。\n\n已有 AI 代理将被替换，手动添加的代理和订阅代理保留。\n\n确定继续吗？', async () => {
@@ -2270,9 +2586,15 @@ async function loadProxyPool() {
   refreshCoreStatus(); // 更新内置内核状态
   refreshGlobalProxyStatus(); // 更新全局代理开关状态
 
-  // 无订阅代理时，显示醒目引导（免费代理无法访问外网）
+  // 无订阅代理时显示引导（v2.6 需求16：用户可关闭；同一版本内不再提示，更新版本/重装后才会再次提示）
   const hintEl = $('#subscribe-hint');
-  if (hintEl) hintEl.classList.toggle('hidden', proxies.some(p => p.source === 'subscription'));
+  if (hintEl) {
+    let ver = appSettings.__version;
+    if (!ver) { try { ver = (await api.invoke('app:version')).version; appSettings.__version = ver; } catch (e) {} }
+    const dismissed = !!ver && appSettings.subscribeHintDismissedVersion === ver;
+    const hasSub = proxies.some(p => p.source === 'subscription');
+    hintEl.classList.toggle('hidden', hasSub || dismissed);
+  }
 
   // 更新地区筛选下拉
   const regions = [...new Set(proxies.map(p => p.region).filter(r => r))];
@@ -2307,14 +2629,17 @@ async function loadProxyPool() {
   const failCount = proxies.filter(p => p._testResult === 'fail').length;
   const aiCount = proxies.filter(p => p.source === 'ai').length;
   const manualCount = proxies.filter(p => p.source === 'manual').length;
-  const subCount = proxies.filter(p => p.source === 'subscription').length;
+  const subNodeCount = proxies.filter(p => p.source === 'subscription' && !!p.node).length;
+  const subAggCount = proxies.filter(p => p.source === 'subscription' && !p.node).length;
   $('#pool-stats').innerHTML =
     '<span>\u603b\u8ba1: ' + proxies.length + '</span>' +
     '<span>AI\u751f\u6210: ' + aiCount + '</span>' +
     '<span>\u624b\u52a8\u6dfb\u52a0: ' + manualCount + '</span>' +
-    '<span style="color:var(--accent)">\u8ba2\u9605: ' + subCount + '</span>' +
+    '<span style="color:var(--accent)">\u8ba2\u9605\u8282\u70b9: ' + subNodeCount + '</span>' +
+    (subAggCount ? '<span style="color:var(--text-dim)" title="\u81ea\u52a8\u9009\u62e9/\u6309\u5730\u533a\u805a\u5408\u5165\u53e3">\u805a\u5408\u5165\u53e3: ' + subAggCount + '</span>' : '') +
     '<span style="color:#6afa6a">\u53ef\u7528: ' + okCount + '</span>' +
     '<span style="color:var(--danger)">\u4e0d\u53ef\u7528: ' + failCount + '</span>';
+  if (window.MirageI18n) window.MirageI18n.apply($('#settings-modal'));
 }
 
 function renderProxyPool(filteredProxies, allProxies) {

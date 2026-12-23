@@ -832,3 +832,45 @@ Electron E2E（隔离数据目录）                     17/17 PASS（连续多�
 ### 注意
 - 旧版 `appMode` 设置项已废弃（不再读取）；用户原有数据目录自动兼容。
 - 环境浏览器数据位于 `env-browsers/<id>`，删除环境会一并删除；旧版 `chrome-profiles/<id>` 也会在删除环境时清理。
+
+---
+
+## 2026-12-23 v2.6.0 — 二十项用户反馈专项修复与发布（当轮全量闭环）
+
+> 严格按「逐项理解需求 → 根因 → 方案与可行性推理 → 修复 → 真实环境端到端验证 → 更新文档与发布」执行；订阅链接仅经环境变量在本地隔离实例使用，从未写入 git、日志文档或截图。
+
+### 本轮攻坚根因（复盘重点）
+1. **订阅可用但环境报不可用/导入返回 false（#3 #7 #8）**：
+   - `subscription.yaml` 写入前未 `mkdirSync(proxyCore.workDir)` → 新数据目录 ENOENT 被吞 → 订阅未落盘 → `hasSubscription()=false` → 回落直连/混合端口默认组。
+   - `proxy-groups` 追加项缩进与订阅原缩进不一致 → mihomo YAML 解析失败。
+   - `let coreStartError` 声明在 `if` 块内、`return` 在块外 → 数据已入库却抛 `ReferenceError`，外层包装成 `{ok:false}`。
+   - 三处全部修复后，真实 45 节点订阅导入 `ok:true, coreStarted:true, nodeEntries:45`，重启应用免重导自动恢复内核。
+2. **页面指纹漏注入与 `fingerprintVerified:false`（#19 #20）**：
+   - 外部 CDP `Page.addScriptToEvaluateOnNewDocument` 在延迟加载、`about:blank` 跨进程、`file://` 新标签页场景存在竞态不覆盖。
+   - 改为原生内容视图 preload（`src/browser/fp-preload.js`）在主世界 `vm.runInThisContext` 每个文档前注入，天然覆盖新标签/无痕/iframe/跨进程导航。
+   - 无痕 session `setProxy` 异步未就绪先加载导致首请求直连 → `applyProxyToSession` 返回 Promise，初始加载先等代理就绪。
+   - CDP `setUserAgentOverride` 缺 CDP 必填字段（`architecture` 等）报 `-32602` 被忽略 → 补齐全部默认值；`acceptLanguage` 去掉 `;q=` 权重避免污染 `navigator.languages`。
+   - 新环境语言偶发 `zh-HK` → `DEFAULT_OPTIONS.language='auto'` 随机池触发，默认回退改为跟随界面语言并兜底 `'zh-CN'`。
+
+### 真实端到端与回归证据汇总
+- `npm test`：**109/109 PASS**（含新增 preload 注入、订阅 mkdir/作用域、CDP UA 默认值、语言回退、NSIS 免 UAC/卸载守卫/快捷方式清理静态断言）。
+- 真实订阅全链路隔离 E2E：**18/18 PASS**（解析与入库 45/45 唯一节点、token 全盘 0 明文落盘、指定 US 节点 checkProxy 通过且 nodeMatch=true、chrome:launch 出口 `23.237.50.27` ≠ 本机、时区 `America/New_York`、fingerprintVerified=true、新建普通标签与无痕标签指纹与出口均一致、收藏栏持久化、随机换 IP 切换节点生效、应用重启免重导恢复内核并新建日本节点环境出口 `188.241.6.130`、一键修复保留订阅与内核）。
+- UI 冒烟：默认非最大化、响应式 980×700 无横向溢出、主题三态图标、英文界面与 `en-US` 新环境默认语言、清理失效/确认后清空代理池、无关闭内核按钮、订阅提示版本持久关闭（独立三进程 3/3 PASS）、换 IP 弹窗自选+随机与详情页去重+启动按钮、客服 QQ `2831392974` 与 3 - 7 个工作日、一键修复确认与执行、关于页卸载确认、点叉询问与记住最小化持久化；全程 `Runtime.exceptionThrown = 0`。
+- NSIS 安装/升级/卸载真实测试（保护本机真实数据，只用 `/KEEPUSERDATA` 与默认卸载）：
+  - 2.5.1 静默装至临时目录 → 2.6.0 覆盖装：退出码 0、无 UAC；预置桌面旧品牌失效快捷方式被清理；桌面 `指纹环境浏览器.lnk` 指向新安装目录；真实 AppData 14 项 JSON/YAML 配置 SHA-256 **0 差异**。
+  - 已安装 2.6.0 隔离启动冒烟：CDP Chromium 150.0.7871.212 就绪。
+  - `/S /KEEPUSERDATA` 卸载与默认 `/S` 卸载：应用本体/桌面快捷方式/HKCU 卸载项均清除，AppData 配置 0 差异。
+  - `/DELETEUSERDATA` 分支仅做静态守卫验证与单测断言（宿主机存有真实用户数据，未执行删数据测试）。
+- 便携版冒烟：`指纹环境浏览器-便携版-2.6.0.exe` 隔离数据目录启动成功（CDP Chromium 150 就绪）。
+- 官方图标：经代理端口实测 12/13 域命中官方图标（Google/YouTube/ChatGPT link-icon/DeepSeek link-icon/X/Instagram/Facebook/Wikipedia/GitHub/Netflix/两个快捷导航站）；`example.com` 本身无官方图标走中性地球属合理兜底。截图中 11 个站点图标清晰可见、海外连通性 **9/9 全通**。
+- 界面截图：重截 5 张新版截图到 `assets/screenshots/` 并逐张目视复核；全程持续打码 + 保存前强制断言页面无订阅 token / 订阅域名 / 本机与出口公网 IP。
+- 构建产物（NSIS 脚本编译通过，未配置商业代码签名证书）：
+  - `dist/指纹环境浏览器-安装包-2.6.0.exe`（124,952,644 B，SHA-256 `4f284ce9e283879ea444e07a4a1a1d832ea8b0fdb8c13417117aa856bb398c6b`）
+  - `dist/指纹环境浏览器-便携版-2.6.0.exe`（114,088,886 B，SHA-256 `31de394cf8a0d499a14b4c1a22dc6cd7f631d6aa82e210393eef1343b214a146`）
+- 发布规范：GitHub Release 附件必须用英文名 `browser-env-fingerprint-Setup-2.6.0.exe` 与 `browser-env-fingerprint-Portable-2.6.0.exe`（`updater.js` 固定匹配该前缀并拼下载 URL）；仓库 slug 保持 `luo-sri/env-fingerprint` 不变以保护已有用户应用内自动更新。
+- 已同步更新：`README.md`、`docs/PROJECT_CHANGELOG.md`、`docs/PROJECT_PROGRESS_LOG.md`（本文件）、`docs/RELEASE.md`、新建 `docs/RELEASE_NOTES_2.6.0.md`。
+
+### 交接注意事项
+- 分发或发 Release 时切勿把中文名 exe 直接作为附件名上传（会被 GitHub 清洗且 updater 找不到 `Setup`）。
+- 未购商业代码签名证书前，浏览器直接下载的 exe 仍可能出现 SmartScreen 蓝色信誉提示；UAC 提权已消除。向用户说明「更多信息 → 仍要运行」与 SHA-256 核对即可。
+- 本机测试沙箱黑名单禁止运行 `reg.exe`，属沙箱安全策略，应用自身有 `try/catch` 不影响真实系统运行；不要绕过沙箱重试 `reg.exe`。

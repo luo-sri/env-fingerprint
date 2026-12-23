@@ -565,15 +565,11 @@ button { font-family: inherit; }
 .fav-badge {
   display: none;
   width: 20px; height: 20px;
-  border-radius: 50%;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
-  font-weight: 800;
-  line-height: 1;
-  color: #fff;
-  background: var(--fav, #64748b);
+  color: var(--dim, #6b7280);
 }
+.fav-badge svg { width: 17px; height: 17px; display: block; }
 .fav.is-fallback { background: transparent; overflow: visible; }
 .fav.is-fallback .fav-img { display: none; }
 .fav.is-fallback .fav-badge { display: inline-flex; }
@@ -921,9 +917,10 @@ button { font-family: inherit; }
   }
 
   /* ==================== 站点图标（官方 favicon + 服务端本地缓存） ==================== */
-  // 统一走同源 /favicon：主进程优先抓取站点官方 /favicon.ico、/apple-touch-icon.png，
-  // 失败回退 Google s2 / DuckDuckGo 官方图标服务，并落盘缓存（下次毫秒级返回）。
-  // 仍失败时降级为字母/emoji 圆形徽标，绝不破图。
+  // 统一走同源 /favicon：主进程先读取站点首页 <link rel="icon"> 声明的官方图标（SVG/PNG），
+  // 再回退 /favicon.ico、/apple-touch-icon.png、Google s2 / DuckDuckGo 官方图标服务，并落盘缓存。
+  // 全部失败时只显示中性地球图标，不再用自定义文字/字母徽标冒充站点图标。
+  var GLOBE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
   function buildFavicon(o) {
     var wrap = document.createElement('span');
     wrap.className = 'fav';
@@ -932,7 +929,7 @@ button { font-family: inherit; }
 
     var img = document.createElement('img');
     img.className = 'fav-img';
-    img.alt = '';
+    img.alt = o.name || o.domain || '';
     img.width = 18;
     img.height = 18;
     img.decoding = 'async';
@@ -952,7 +949,7 @@ button { font-family: inherit; }
 
     var badge = document.createElement('span');
     badge.className = 'fav-badge';
-    badge.textContent = o.badge || (o.domain ? o.domain.charAt(0).toUpperCase() : '?');
+    badge.innerHTML = GLOBE_SVG;
 
     wrap.appendChild(img);
     wrap.appendChild(badge);

@@ -83,6 +83,7 @@ let proxyCore = null; // 内置代理内核（mihomo）
 let channels = null;  // 每环境独立代理通道管理器
 let relay = null;     // 需要认证的明文代理 → 本地中继
 let subscriptionText = null; // 已导入的订阅 YAML 原文（供内核启动/重启）
+let parsedSubscriptionCache = null; // 最近一次解析成功的订阅原文（避免解析/导入两次请求拿到不同结果）
 let healthCheckTimer = null; // 代理池健康维护定时器（需求2）
 let sysProxyBackup = null; // 系统代理原始设置备份（需求3：全局代理）
 let syncRunning = null;    // 代理池同步互斥锁（防止 UI/定时任务/健康维护并发同步互相覆盖）
@@ -114,9 +115,11 @@ function applyRegionFingerprint(profile, region) {
     // 计算失败时保持原值
   }
 
-  // 语言固定简体中文，不跟随代理（用户要求默认使用简体中文）
-  profile.fingerprint.languages = ['zh-CN', 'zh'];
-  profile.fingerprint.acceptLanguage = 'zh-CN,zh;q=0.9';
+  // 语言默认简体中文，不跟随代理；若用户显式设置了界面/环境语言则跟随该语言
+  const lang = (profile.options && profile.options.language && profile.options.language !== 'auto') ? profile.options.language : 'zh-CN';
+  const langShort = lang.split('-')[0];
+  profile.fingerprint.languages = lang === langShort ? [lang] : [lang, langShort];
+  profile.fingerprint.acceptLanguage = profile.fingerprint.languages.map((l, i) => i === 0 ? l : l + ';q=0.9').join(',');
 
   // 注意：不修改 profile.options（保留用户配置的时区/语言），
   // 降级直连时用 profiles 重新生成指纹即可恢复用户配置。
@@ -261,9 +264,11 @@ async function prepareProxy(profile) {
 }
 
 /** 明文代理：逐个用"出口 IP 取证"验证，选中第一个真正改变出口 IP 的 */
-async function preparePlainProxy(profile, mode) {
+async function preparePlainProxy(profile, mode, opts) {
+  const popts = opts || {};
   const poolData = settingsStore.read('proxypool', { proxies: [] });
-  const pool = (poolData.proxies || []).filter(p => p && p.host && p.port && !isCoreProxy(p));
+  const pool = (poolData.proxies || []).filter(p => p && p.host && p.port && !isCoreProxy(p)
+    && !(popts.excludeHostPort && (p.host + ':' + p.port) === popts.excludeHostPort));
   const pinnedEntry = (profile.proxy.pool && profile.proxy.pool[0]) || null;
 
   // 用户明确指定的代理（手动填写 / 环境里 pin 的那一个）→ 优先且独立处理
@@ -580,7 +585,9 @@ function startPanelServer() {
         }
         if (u.pathname === '/favicon') {
           const domain = String(u.searchParams.get('domain') || '').trim().toLowerCase();
-          const key = String(u.searchParams.get('key') || domain).replace(/[^a-z0-9._-]/gi, '_').slice(0, 80);
+          const rawKey = String(u.searchParams.get('key') || domain).replace(/[^a-z0-9._-]/gi, '_').slice(0, 80);
+          // v2.6：缓存命名空间升级，避免继续命中旧版仅猜 /favicon.ico 抓到的模糊/占位图标
+          const key = 'v2-' + rawKey;
           if (!/^[a-z0-9.-]+$/.test(domain)) {
             res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('bad domain');
@@ -840,6 +847,25 @@ function testProxyUsable(proxy) {
 async function initComponents() {
   const dataDir = getDataDir();
   logger = new Logger(dataDir);
+  // v2.6（需求5）：版本升级（重装/自动更新）前把用户配置快照到 backups/，即使极端情况也可一键找回；
+  // 只读拷贝，不移动/不删除任何现有数据，不影响旧版本。
+  try {
+    const metaFile = path.join(dataDir, 'app-meta.json');
+    const curVer = process.env.MIRAGE_APP_VERSION || app.getVersion();
+    let prev = null;
+    try { prev = JSON.parse(fs.readFileSync(metaFile, 'utf8')); } catch (e) {}
+    if (prev && prev.lastVersion && prev.lastVersion !== curVer) {
+      const dir = path.join(dataDir, 'backups', 'upgrade-' + String(prev.lastVersion) + '-to-' + curVer + '-' + Date.now());
+      fs.mkdirSync(dir, { recursive: true });
+      let copied = 0;
+      for (const f of ['profiles.json', 'proxypool.json', 'settings.json', 'profiles.json.bak', 'proxypool.json.bak', 'settings.json.bak']) {
+        const src = path.join(dataDir, f);
+        if (fs.existsSync(src)) { try { fs.copyFileSync(src, path.join(dir, f)); copied++; } catch (e) {} }
+      }
+      logger.info('版本升级前已备份用户配置', { from: prev.lastVersion, to: curVer, copied, dir });
+    }
+    fs.writeFileSync(metaFile, JSON.stringify({ lastVersion: curVer, updatedAt: new Date().toISOString() }), 'utf8');
+  } catch (e) { logger.warn('版本升级备份失败（不影响数据）', { err: String(e) }); }
   const chromeVersion = process.versions.chrome || '120.0.0.0';
   // v2.5.1：不再启动系统 Chrome —— 每个环境启动本应用自己的独立环境浏览器进程
   launcher = new EnvBrowserLauncher(logger, dataDir);
@@ -975,20 +1001,38 @@ async function initBackground() {
 function createWindow() {
   const settings = settingsStore ? settingsStore.read('settings', {}) : {};
   const theme = settings.theme || 'auto';
-  const mw = settings.windowWidth || 1200;
-  const mh = settings.windowHeight || 750;
+  // v2.6：默认窗口化（1180×760）并居中；历史设置若因"最大化时写入"变成整屏尺寸，这里按工作区裁剪，
+  // 避免用户重装/升级后一打开就是全屏大小（误以为没有窗口化）。
+  let workArea = { width: 1280, height: 800 };
+  try { const { screen } = require('electron'); workArea = screen.getPrimaryDisplay().workAreaSize || workArea; } catch (e) {}
+  const maxW = Math.max(960, workArea.width - 80);
+  const maxH = Math.max(620, workArea.height - 80);
+  const mw = Math.max(920, Math.min(parseInt(settings.windowWidth, 10) || 1180, maxW));
+  const mh = Math.max(600, Math.min(parseInt(settings.windowHeight, 10) || 760, maxH));
+  let x, y;
+  try {
+    const { screen } = require('electron');
+    const wa = screen.getPrimaryDisplay().workArea;
+    x = Math.round(wa.x + (wa.width - mw) / 2);
+    y = Math.round(wa.y + (wa.height - mh) / 2);
+  } catch (e) {}
 
   mainWindow = new BrowserWindow({
     width: mw,
     height: mh,
-    minWidth: 800,
-    minHeight: 500,
+    x, y,
+    minWidth: 920,
+    minHeight: 600,
     title: '指纹环境浏览器',
     frame: false,
     transparent: false,
     alwaysOnTop: false,
     skipTaskbar: false,
     resizable: true,
+    maximizable: true,
+    fullscreenable: true,
+    maximized: false,
+    fullscreen: false,
     show: false,
     icon: path.join(__dirname, '..', '..', 'app-icon.ico'),
     backgroundColor: theme === 'dark' ? '#1e1e2e' : '#f5f5f7',
@@ -1004,17 +1048,20 @@ function createWindow() {
   // 等首帧就绪再显示，避免启动白屏闪烁
   mainWindow.once('ready-to-show', () => { try { mainWindow.show(); } catch (e) {} });
 
-  // 记忆窗口尺寸
+  // 记忆窗口尺寸：只在"普通窗口态"记录，最大化/全屏时绝不把整屏尺寸写进设置
   let resizeTimer = null;
+  const saveNormalBounds = () => {
+    if (!settingsStore || !mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
+    const b = typeof mainWindow.getNormalBounds === 'function' ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    if (b.width < 920 || b.height < 600) return;
+    settingsStore.write('settings', Object.assign(settingsStore.read('settings', {}), { windowWidth: b.width, windowHeight: b.height }));
+  };
   mainWindow.on('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      if (settingsStore) {
-        const b = mainWindow.getBounds();
-        settingsStore.write('settings', Object.assign(settingsStore.read('settings', {}), { windowWidth: b.width, windowHeight: b.height }));
-      }
-    }, 500);
+    resizeTimer = setTimeout(saveNormalBounds, 500);
   });
+  mainWindow.on('close', () => { clearTimeout(resizeTimer); saveNormalBounds(); });
 
   // 最大化状态变化通知 UI（图标在"最大化/还原"之间切换）
   mainWindow.on('maximize', () => { try { mainWindow.webContents.send('window:maximized', true); } catch (e) {} });
@@ -1023,9 +1070,30 @@ function createWindow() {
   mainWindow.on('close', (e) => {
     if (forceQuit) return;
     e.preventDefault();
-    mainWindow.hide();
-    return false;
+    handleCloseRequest();
   });
+}
+
+/** 关闭主窗口行为：每次询问 / 最小化到托盘 / 彻底退出（v2.6 需求 11） */
+function handleCloseRequest() {
+  const s = settingsStore ? settingsStore.read('settings', {}) : {};
+  const action = s.closeAction || 'ask';
+  if (action === 'minimize') { try { mainWindow && mainWindow.hide(); } catch (e) {} return 'minimize'; }
+  if (action === 'quit') {
+    if (mainWindow && !mainWindow.isDestroyed()) { try { mainWindow.webContents.send('window:closeAsk', { forceQuit: true }); } catch (e) {} }
+    // 先通知渲染层（可选保存），随后彻底退出
+    forceQuit = true;
+    setImmediate(() => { try { app.quit(); } catch (e) {} });
+    return 'quit';
+  }
+  try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('window:closeAsk', { forceQuit: false }); } catch (e) {}
+  return 'ask';
+}
+
+/** 彻底退出应用时清理（与 tray 退出、更新重启一致） */
+function cleanupBeforeQuit() {
+  if (cdp) { for (const id of [...cdp.connections.keys()]) cdp.disconnect(id); }
+  if (launcher) launcher.closeAll();
 }
 
 function createTray() {
@@ -1078,6 +1146,32 @@ async function ensureCoreRunning() {
   } catch (e) {
     logger.warn('启动前恢复内置内核失败', { err: String(e) });
     return { ok: false, error: '内置内核启动失败: ' + String(e) };
+  }
+}
+
+/** 重启内置内核（无论之前是否运行；用于"启动/重启内核"与一键修复） */
+async function restartProxyCore() {
+  if (!proxyCore) return { ok: false, error: '内核模块未初始化' };
+  const subFile = path.join(proxyCore.workDir, 'subscription.yaml');
+  if (!fs.existsSync(subFile)) {
+    return { ok: false, error: '尚未导入订阅，请先在「IP 代理池 → 导入订阅」中添加订阅链接' };
+  }
+  if (!proxyCore.isBinaryReady()) {
+    return { ok: false, error: '代理内核未就绪（mihomo.exe 缺失），请重新安装或导入订阅自动下载内核' };
+  }
+  try { await proxyCore.stop(); } catch (e) {}
+  try {
+    const text = fs.readFileSync(subFile, 'utf8');
+    const core = await proxyCore.start(text, channels.allChannels());
+    subscriptionText = text;
+    syncSubscriptionProxyPort(core.mixedPort);
+    coreEgressCache = { ip: '', at: 0, port: 0 };
+    const egressIp = await proxyCore.egressIpViaPort(core.mixedPort, 8000);
+    logger.info('内置内核已重启', { mixedPort: core.mixedPort, channels: (core.channels || []).length, egressIp });
+    return { ok: true, mixedPort: core.mixedPort, channels: core.channels || [], egressIp };
+  } catch (e) {
+    logger.warn('重启内置内核失败', { err: String(e) });
+    return { ok: false, error: '内置内核启动失败: ' + String((e && e.message) || e) };
   }
 }
 
@@ -1476,7 +1570,7 @@ function setupIpc() {
     }
 
     // ② 已有内核通道 → 直接查该环境专属端口的出口 IP（只读，不改节点）
-    const ch = px.channel;
+    let ch = px.channel;
     if (ch && ch.kind === 'core' && ch.port) {
       if (!proxyCore || !proxyCore.running) {
         const coreRes = await ensureCoreRunning().catch(() => ({ ok: false, error: '内置内核未运行' }));
@@ -1488,8 +1582,37 @@ function setupIpc() {
           };
         }
       }
-      const ip = await proxyCore.egressIpViaPort(ch.port, o.timeout || 8000);
-      const usable = !!ip && ip !== localIp;
+      let ip = await proxyCore.egressIpViaPort(ch.port, o.timeout || 8000);
+      let usable = !!ip && ip !== localIp;
+      // v2.6（修复需求7）：通道对象存在但节点未写入 / listener 未就绪 / 瞬时失败时，
+      // 旧实现直接判定"当前 IP 不可用"且永不恢复。这里自动重建一次该环境通道（仍用用户选定的节点，不静默换节点）。
+      if (!usable || !ch.node) {
+        const entry = (px.pool && px.pool[0]) || null;
+        const hint = regionHintOf(profile);
+        const chOpts = {};
+        if (hint) chOpts.region = hint;
+        if (entry && entry.node) chOpts.node = entry.node;
+        const cr = await channels.ensureChannel(profile, chOpts).catch(() => null);
+        if (cr && cr.ok) {
+          px.channel = {
+            kind: 'core', port: cr.port, localPort: cr.port,
+            node: cr.node, region: cr.region, egressIp: cr.egressIp,
+            updatedAt: new Date().toISOString()
+          };
+          ch = px.channel;
+          ip = cr.egressIp;
+          usable = !!ip && ip !== localIp;
+          if (cr.region) applyRegionFingerprint(profile, cr.region);
+          profiles._save();
+        } else if (cr && cr.needFallback && !ch.node) {
+          return {
+            ok: true, mode: 'core', usable: false, egressIp: null, node: cr.failedNode || '', region: cr.region || hint || '',
+            proxy: ch.port ? { host: '127.0.0.1', port: ch.port, scheme: 'http', region: cr.region || '' } : null,
+            localIp, needFallback: true, failedNode: cr.failedNode || '', candidates: cr.candidates || [],
+            directRejected: !!cr.directRejected, detail: cr.error || '节点不可达'
+          };
+        }
+      }
       if (usable && ch.egressIp !== ip) { ch.egressIp = ip; profiles._save(); }
       return {
         ok: true, mode: 'core', usable, egressIp: ip || null, node: ch.node || '', region: ch.region || '',
@@ -1907,11 +2030,21 @@ function setupIpc() {
         };
       }
 
-      // ② 明文代理路径
+      // ② 明文代理路径（v2.6：randomPlain 时排除当前代理，真正随机换一个可用代理并写回环境）
       const regionFilter = o.region || 'all';
-      const res2 = await preparePlainProxy(profile, 'ai');
+      const curCh0 = profile.proxy && profile.proxy.channel;
+      const curPx0 = curCh0 && curCh0.upstream ? (curCh0.upstream.host + ':' + curCh0.upstream.port)
+        : ((profile.proxy.pool && profile.proxy.pool[0] && !isCoreProxy(profile.proxy.pool[0])) ? (profile.proxy.pool[0].host + ':' + profile.proxy.pool[0].port) : '');
+      const res2 = await preparePlainProxy(profile, 'ai', o.randomPlain ? { excludeHostPort: curPx0 } : {});
       if (!res2.ok) {
         return { ok: false, error: res2.error, needSubscription: !channels.hasSubscription() };
+      }
+      if (res2.cand) {
+        profile.proxy.mode = 'pool';
+        profile.proxy.pinned = true;
+        profile.proxy.fixed = { scheme: 'http', host: '', port: 0, username: '', password: '' };
+        profile.proxy.pool = [Object.assign({}, res2.cand, { egressIp: res2.egressIp, _testResult: 'ok' })];
+        profile.proxy.poolIndex = 0;
       }
       profiles._save();
 
@@ -2406,7 +2539,28 @@ function setupIpc() {
 
   // 窗口控制
   ipcMain.handle('window:minimize', () => { if (mainWindow) mainWindow.minimize(); });
-  ipcMain.handle('window:close', () => { if (mainWindow) mainWindow.hide(); });
+  ipcMain.handle('window:close', () => {
+    if (!mainWindow) return { action: 'none' };
+    return { action: handleCloseRequest() };
+  });
+  // 用户在关闭询问弹窗中做出选择（可选记住选择，写入设置）
+  ipcMain.handle('window:closeAction', (e, payload) => {
+    const p = payload || {};
+    const action = p.action === 'quit' ? 'quit' : 'minimize';
+    if (p.remember) {
+      const s = settingsStore.read('settings', {});
+      s.closeAction = action;
+      settingsStore.write('settings', s);
+    }
+    if (action === 'quit') {
+      forceQuit = true;
+      cleanupBeforeQuit();
+      setTimeout(() => { try { app.quit(); } catch (err) {} }, 60);
+    } else if (mainWindow) {
+      mainWindow.hide();
+    }
+    return { ok: true, action };
+  });
   ipcMain.handle('window:maximize', () => {
     if (mainWindow) {
       if (mainWindow.isMaximized()) { mainWindow.unmaximize(); return false; }
@@ -2441,6 +2595,111 @@ function setupIpc() {
   ipcMain.handle('app:openRepo', () => {
     shell.openExternal('https://github.com/luo-sri/env-fingerprint');
     return { ok: true };
+  });
+
+  // ---- 一键修复运行配置（v2.6 需求13）----
+  // 只修复"运行时"：清缓存/清理残留进程/重建内核配置并重启；
+  // 绝对不删除、不改写用户的环境列表（profiles）与代理池（proxypool 订阅节点仅同步端口）。
+  ipcMain.handle('app:repairRuntime', async () => {
+    const steps = [];
+    try {
+      if (globalProxyOn) {
+        try { writeSystemProxy(false, ''); } catch (e) {}
+        globalProxyOn = false;
+        steps.push('已恢复系统代理设置');
+      }
+      coreEgressCache = { ip: '', at: 0, port: 0 };
+      localIpCache = { ip: '', at: 0 };
+      sysProxyCache = { at: 0, val: null };
+      steps.push('已清理运行缓存');
+
+      // 停止当前内核并清理运行时文件（保留 subscription.yaml 与 geodata）
+      try { if (proxyCore) await proxyCore.stop(); } catch (e) {}
+      try {
+        const workDir = proxyCore.workDir;
+        if (fs.existsSync(workDir)) {
+          for (const f of fs.readdirSync(workDir)) {
+            if (/^(subscription\.yaml|GeoSite\.dat|geoip\.metadb|GeoIP\.dat)$/i.test(f)) continue;
+            if (/\.(yaml|yml|log|db|tmp)$/i.test(f) || f === 'cache.db') {
+              try { fs.rmSync(path.join(workDir, f), { recursive: true, force: true }); } catch (e) {}
+            }
+          }
+        }
+        steps.push('已清理内核运行时配置/缓存（订阅配置保留）');
+      } catch (e) { steps.push('清理内核临时文件失败：' + String(e)); }
+
+      const subFile = path.join(proxyCore.workDir, 'subscription.yaml');
+      let kernel = { running: false };
+      if (fs.existsSync(subFile)) {
+        if (!proxyCore.isBinaryReady()) {
+          try { await proxyCore.downloadBinary(() => {}); } catch (e) { steps.push('内核下载失败：' + String((e && e.message) || e)); }
+        }
+        const rr = await restartProxyCore();
+        if (rr.ok) {
+          kernel = { running: true, mixedPort: rr.mixedPort, egressIp: rr.egressIp || '' };
+          steps.push('内置内核已重建并启动（端口 ' + rr.mixedPort + (rr.egressIp ? '，出口 IP ' + rr.egressIp : '') + '）');
+        } else {
+          steps.push('内核重启失败：' + (rr.error || '未知错误'));
+        }
+      } else {
+        steps.push('未发现订阅配置（免代理/免费代理模式无需内核）');
+      }
+      // 恢复系统代理备份状态
+      sysProxyBackup = null;
+      const ok = !fs.existsSync(subFile) || kernel.running;
+      logger.info('[一键修复] 完成', { ok, kernel, steps });
+      return { ok, kernel, steps, error: ok ? undefined : '内核未能启动，请检查订阅是否有效后重新导入订阅' };
+    } catch (e) {
+      logger.error('[一键修复] 失败', { err: String(e) });
+      return { ok: false, error: String(e), steps };
+    }
+  });
+
+  // ---- 卸载本应用（v2.6 需求12）：自动拉起 NSIS 卸载程序 ----
+  ipcMain.handle('app:uninstall', async (e, opts) => {
+    try {
+      const deleteData = !!(opts && opts.deleteData);
+      const appDir = path.dirname(process.execPath);
+      const names = ['Uninstall 指纹环境浏览器.exe', 'Uninstall 指纹环境浏览器 (User).exe', 'Uninstall 指纹环境浏览器 (All Users).exe'];
+      const uninstaller = names.map(n => path.join(appDir, n)).find(p => fs.existsSync(p));
+      const portable = !!process.env.PORTABLE_EXECUTABLE_FILE;
+      if (portable) {
+        return { ok: false, error: '当前为便携版，直接删除便携版 exe 即可；个人数据位于设置 → 关于 所示的数据目录，可按需手动删除。' };
+      }
+      if (!app.isPackaged || !uninstaller) {
+        return { ok: false, error: '未找到卸载程序（当前可能是源码运行环境）。安装版可从 Windows「设置 → 应用」或开始菜单卸载。' };
+      }
+      // 先清理运行中的环境浏览器进程与内核，避免卸载时被占用
+      try { cleanupBeforeQuit(); } catch (e2) {}
+      try { if (proxyCore) await proxyCore.stop(); } catch (e2) {}
+      try {
+        if (globalProxyOn) { writeSystemProxy(false, ''); globalProxyOn = false; }
+      } catch (e2) {}
+      const args = deleteData ? ['/DELETEUSERDATA'] : ['/KEEPUSERDATA'];
+      // 用临时脚本等待本进程退出后再拉起卸载程序：避免 NSIS 检测到 "应用正在运行" 而中止/弹窗
+      const scriptPath = path.join(app.getPath('temp'), 'mirage-uninstall-' + Date.now() + '.cmd');
+      const q = (s) => '"' + String(s).replace(/%/g, '%%') + '"';
+      const lines = [
+        '@echo off', 'chcp 65001 >nul', 'setlocal',
+        ':waitloop',
+        'tasklist /FI "PID eq ' + process.pid + '" 2>nul | find "' + process.pid + '" >nul',
+        'if errorlevel 1 goto :run',
+        'timeout /t 1 /nobreak >nul 2>nul || ping -n 2 127.0.0.1 >nul',
+        'goto :waitloop',
+        ':run',
+        'start "" ' + q(uninstaller) + ' ' + args.join(' '),
+        '(goto) 2>nul & del "%~f0"', 'exit /b 0', ''
+      ];
+      fs.writeFileSync(scriptPath, lines.join('\r\n'), 'utf8');
+      const { spawn } = require('child_process');
+      const child = spawn(process.env.ComSpec || 'cmd.exe', ['/c', scriptPath], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.unref();
+      logger.info('[卸载] 已启动卸载程序', { uninstaller, deleteData, scriptPath });
+      setTimeout(() => { forceQuit = true; try { app.quit(); } catch (e3) {} }, 250);
+      return { ok: true, started: true, deleteData };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
   });
 
   // 设置读写
@@ -2525,11 +2784,26 @@ function setupIpc() {
     }
   });
 
-  // 代理池重置 — 恢复内置默认代理
+  // 代理池重置（v2.6 需求4）：按用户要求「重置 = 清空当前代理」；
+  // 需要免费代理时由用户点击「同步代理」重新拉取（不再偷偷塞回默认模板）。
   ipcMain.handle('proxypool:reset', () => {
-    const fresh = getDefaultProxyPool();
-    settingsStore.write('proxypool', { proxies: fresh });
-    return { ok: true, count: fresh.length };
+    const old = settingsStore.read('proxypool', { proxies: [] });
+    const removed = (old.proxies || []).length;
+    settingsStore.write('proxypool', { proxies: [] });
+    logger.info('[代理池] 已清空当前代理', { removed });
+    return { ok: true, removed, count: 0 };
+  });
+
+  // 清理失效/不可用代理（v2.6 需求4）：删除明确失败的代理（_testResult=fail / 连续失败 / 已标记失效 / 缺地址）
+  ipcMain.handle('proxypool:cleanFailed', () => {
+    const old = settingsStore.read('proxypool', { proxies: [] });
+    const list = old.proxies || [];
+    const isBad = (p) => !p || !p.host || !p.port || p._testResult === 'fail' || p._deadAt || (p._failCount || 0) >= 2;
+    const kept = list.filter(p => !isBad(p));
+    const removed = list.length - kept.length;
+    settingsStore.write('proxypool', { proxies: kept });
+    logger.info('[代理池] 已清理失效代理', { removed, remain: kept.length });
+    return { ok: true, removed, remain: kept.length };
   });
 
   // ---- 订阅链接解析与导入（v2.3.0）----
@@ -2539,11 +2813,12 @@ function setupIpc() {
       if (!url || typeof url !== 'string' || !/^https?:\/\//.test(url.trim())) {
         return { ok: false, error: '订阅链接格式无效（需以 http:// 或 https:// 开头）' };
       }
-      const text = await fetchSubscription(url.trim());
+      const text = await fetchSubscriptionSmart(url.trim());
       const parsed = parseSubscription(text);
       if (parsed.nodes.length === 0) {
         return { ok: false, error: '未能从订阅中解析出节点（可能已过期或格式不支持）' };
       }
+      parsedSubscriptionCache = { url: url.trim(), text, total: parsed.nodes.length, at: Date.now() };
       const clashPort = await detectClashPort();
       // 分类：明文代理（Chrome 可直连）vs 加密协议（需 Clash 中转）
       const plainTypes = ['http', 'https', 'socks5', 'socks4'];
@@ -2563,7 +2838,7 @@ function setupIpc() {
         clashPort,
         clashRunning: clashPort > 0,
         hint: encrypted.length > 0
-          ? '订阅含 ' + encrypted.length + ' 个加密协议节点（' + [...new Set(encrypted.map(n => n.type))].join('/') + '），Chrome 无法直连，需通过本机 Clash Verge 本地端口中转'
+          ? '订阅含 ' + encrypted.length + ' 个加密协议节点（' + [...new Set(encrypted.map(n => n.type))].join('/') + '），将由应用内置 mihomo 内核自动中转，无需安装或开启 Clash Verge'
           : ''
       };
     } catch (err) {
@@ -2701,8 +2976,10 @@ function setupIpc() {
     // 2) 加密节点：内置内核中转（关键：带上已有环境通道，避免导入后环境端口消失）
     let mixedPort = 0;
     let coreStarted = false;
+    let coreStartError = '';
     let nodeEntries = 0;
     let updatedCount = 0;
+    let coreNodeNames = [];
     if (encrypted.length > 0 || /proxies\s*:/.test(kernelConfig)) {
       if (!proxyCore.isBinaryReady()) {
         const dl = await proxyCore.downloadBinary((recv, total) => {
@@ -2712,16 +2989,32 @@ function setupIpc() {
         });
         logger.info('内核下载完成', { path: dl.path });
       }
-      const core = await proxyCore.start(kernelConfig, channels.allChannels());
-      mixedPort = core.mixedPort;
-      coreStarted = true;
-      subscriptionText = kernelConfig;
+      // 无论内核本次是否成功拉起，先把订阅原文落盘 + 把解析出的全部节点入库（绝不让一次内核异常吞掉用户的整次导入）
       try {
+        fs.mkdirSync(proxyCore.workDir, { recursive: true });
         fs.writeFileSync(path.join(proxyCore.workDir, 'subscription.yaml'), kernelConfig, 'utf8');
       } catch (e) { logger.warn('保存订阅配置失败', { err: String(e) }); }
+      try {
+        const core = await proxyCore.start(kernelConfig, channels.allChannels());
+        mixedPort = core.mixedPort;
+        coreStarted = true;
+        subscriptionText = kernelConfig;
+      } catch (e) {
+        coreStartError = String((e && e.message) || e);
+        logger.warn('导入时内核首次启动失败（仍会完整入库全部节点，可稍后在代理池页重启内核/一键修复）', { err: coreStartError });
+        // 失败时也保证核心对象退出干净，避免残留半启动进程
+        try { await proxyCore.stop(); } catch (e2) {}
+      }
 
       const PSEUDO_RE = /剩余流量|距离下次|套餐到期|到期时间|重置|官网|订阅|流量|过期|expire|traffic/i;
-      const coreNodeNames = (proxyCore.getNodes() || []).filter(n => n && !PSEUDO_RE.test(n));
+      // v2.6（需求8）：以内核 `/proxies` 实际加载到的节点清单为准（去重、按内核真实名字入库），
+      // 避免自定义 YAML 解析漏节点 → 界面识别 45 个、代理池却只导入一部分。
+      const kernelNames = coreStarted ? (await proxyCore.getKernelProxyNames()).filter(n => n && !PSEUDO_RE.test(n)) : [];
+      const parsedNames = (proxyCore.getNodes() || []).filter(n => n && !PSEUDO_RE.test(n));
+      // 解析器直接给出的节点清单（parsed.nodes，已过滤伪节点）作为兜底，确保内核未启动时也不漏节点
+      const fallbackParsed = [...new Set((parsed.nodes || []).map(n => n && n.name).filter(n => n && !PSEUDO_RE.test(n)))];
+      const candidatesList = [kernelNames, parsedNames, fallbackParsed].sort((a, b) => b.length - a.length);
+      coreNodeNames = [...new Set(candidatesList[0].filter(Boolean))];
       const nodeSet = new Set(coreNodeNames);
 
       // 2.1) 每个节点一条独立代理（v2.5.0 修复"识别出全部节点、导入后只剩几条"）：
@@ -2779,12 +3072,19 @@ function setupIpc() {
 
     settingsStore.write('proxypool', poolData);
 
-    // 3) 订阅记录（脱敏）
+    // 3) 订阅记录（严格脱敏：任何查询参数值都不落盘，原文链接不写入 settings，避免 token/OwO 参数泄漏）
+    const maskSubUrl = (raw) => String(raw || '').replace(/([?&][^=&#]+)=([^&#]+)/g, '$1=***');
     const s = settingsStore.read('settings', {});
-    const subs = Array.isArray(s.subscriptions) ? s.subscriptions : [];
-    const masked = url ? url.replace(/token=([^&]+)/, 'token=***') : ('粘贴导入 ' + new Date().toLocaleString());
+    const subs = (Array.isArray(s.subscriptions) ? s.subscriptions : []).map((x) => {
+      if (!x || typeof x !== 'object') return x;
+      const clean = Object.assign({}, x);
+      delete clean.url;
+      clean.urlMasked = maskSubUrl(clean.urlMasked || '');
+      return clean;
+    });
+    const masked = url ? maskSubUrl(url) : ('粘贴导入 ' + new Date().toLocaleString());
     subs.push({
-      url: url || '', urlMasked: masked,
+      urlMasked: masked,
       importedAt: new Date().toISOString(),
       totalNodes: parsed.nodes.length,
       plainCount: plain.length,
@@ -2799,7 +3099,7 @@ function setupIpc() {
     // 4) 实测内核出口 IP（验证节点真的可用）
     let egressIp = '';
     if (coreStarted && mixedPort > 0) {
-      egressIp = await proxyCore.currentEgressIp();
+      try { egressIp = await proxyCore.currentEgressIp(); } catch (e) { logger.warn('订阅导入后出口取证异常', { err: String(e) }); }
     }
     const nodesReachable = !!egressIp;
 
@@ -2809,7 +3109,7 @@ function setupIpc() {
       coreNodes: (proxyCore.getNodes() || []).length
     });
 
-    const coreNodeCount = (proxyCore.getNodes() || []).filter(n => n && !/剩余流量|距离下次|套餐到期|到期时间|重置|官网|订阅|流量|过期|expire|traffic/i.test(n)).length;
+    const coreNodeCount = coreNodeNames.length;
     return {
       ok: true,
       totalNodes: parsed.nodes.length,
@@ -2823,9 +3123,11 @@ function setupIpc() {
       coreNodes: (proxyCore.getNodes() || []).length,
       egressIp,
       nodesReachable,
-      warning: nodesReachable
-        ? '已导入 ' + coreNodeCount + ' 个订阅节点（全部逐节点入库，可在新建环境/选节点时直接指定）。内置内核已就绪，出口 IP ' + egressIp + '。'
-        : '⚠️ 已导入 ' + coreNodeCount + ' 个节点（全部逐节点入库），但当前节点出口 IP 查询失败（部分节点被墙/失效）。请启动环境后按提示选择可用节点。'
+      warning: coreStartError
+        ? ('⚠️ ' + coreNodeCount + ' 个节点已全部逐节点入库并保存订阅，但内核本次启动失败：' + coreStartError + '。可在「IP 代理池」点击「↻ 重启内核」或在「设置 → 环境浏览器」点击「一键修复」。')
+        : (nodesReachable
+          ? '已导入 ' + coreNodeCount + ' 个订阅节点（全部逐节点入库，可在新建环境/选节点时直接指定）。内置内核已就绪，出口 IP ' + egressIp + '。'
+          : '⚠️ 已导入 ' + coreNodeCount + ' 个节点（全部逐节点入库），但当前默认出口取证未通过（部分节点可能暂时拥塞）。新建环境时指定具体节点会自动走该节点独立取证。')
     };
   }
 
@@ -2835,7 +3137,15 @@ function setupIpc() {
       const o = opts || {};
       const url = (o.url || '').trim();
       if (!url || !/^https?:\/\//.test(url)) return { ok: false, error: '订阅链接格式无效（需以 http:// 或 https:// 开头）' };
-      const text = await fetchSubscriptionSmart(url);
+      // 若刚解析过同一链接（10 分钟内），复用同一份订阅原文：保证"解析出多少个 → 导入多少个"，
+      // 也避免机场链接一次性/限流导致第二次请求节点数变少。
+      let text = '';
+      if (parsedSubscriptionCache && parsedSubscriptionCache.url === url && (Date.now() - parsedSubscriptionCache.at) < 10 * 60 * 1000) {
+        text = parsedSubscriptionCache.text;
+      } else {
+        text = await fetchSubscriptionSmart(url);
+        parsedSubscriptionCache = { url, text, total: parseSubscription(text).nodes.length, at: Date.now() };
+      }
       return await installSubscriptionText(text, url);
     } catch (err) {
       logger.error('订阅导入失败', { error: String(err) });
@@ -2907,11 +3217,11 @@ function setupIpc() {
   });
 
   // 停止内核
-  ipcMain.handle('proxypool:coreStop', async () => {
-    if (proxyCore) await proxyCore.stop();
-    subscriptionText = null;
-    return { ok: true };
-  });
+  // v2.6（需求3）：内核不再暴露"停止"入口给渲染层（避免误触关闭内核后环境集体不可用）；
+  // 仅保留启动/重启与一键修复。内部需要停止时由进程生命周期直接调用 proxyCore.stop()。
+
+  // 重启内核（用户在代理池页误触/内核异常停止后恢复；不会删除订阅与用户环境）
+  ipcMain.handle('proxypool:coreRestart', async () => restartProxyCore());
 
   // 手动下载内核（带进度推送）
   ipcMain.handle('proxypool:coreDownload', async () => {

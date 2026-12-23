@@ -12,15 +12,15 @@ const channels = [
   'profiles:fallbackCandidates', 'profiles:applyFallback',
   'chrome:launch', 'chrome:close', 'chrome:incognito', 'chrome:switchEnv', 'chrome:fpcheck',
   'chrome:check', 'chrome:selectPath', 'chrome:openDownload', 'chrome:redetect', 'chrome:status',
-  'window:minimize', 'window:close', 'window:maximize', 'window:isMaximized',
+  'window:minimize', 'window:close', 'window:maximize', 'window:isMaximized', 'window:closeAction',
   'settings:get', 'settings:set',
   'util:readClipboard',
-  'proxypool:get', 'proxypool:set', 'proxypool:test', 'proxypool:testAll', 'proxypool:probe', 'proxypool:reset', 'proxypool:sync',
+  'proxypool:get', 'proxypool:set', 'proxypool:test', 'proxypool:testAll', 'proxypool:probe', 'proxypool:reset', 'proxypool:sync', 'proxypool:cleanFailed',
   'proxypool:parseSubscription', 'proxypool:importSubscription', 'proxypool:importContent',
-  'proxypool:coreStatus', 'proxypool:coreDownload', 'proxypool:coreGroups', 'proxypool:coreSwitchNode', 'proxypool:coreStop',
+  'proxypool:coreStatus', 'proxypool:coreDownload', 'proxypool:coreGroups', 'proxypool:coreSwitchNode', 'proxypool:coreRestart',
   'proxypool:globalProxyStatus', 'proxypool:globalProxyEnable', 'proxypool:globalProxyDisable',
   'proxypool:tagRegions', 'proxypool:healthCheck',
-  'app:version', 'app:checkUpdate', 'app:downloadUpdate', 'app:restartUpdate', 'app:openRepo'
+  'app:version', 'app:checkUpdate', 'app:downloadUpdate', 'app:restartUpdate', 'app:openRepo', 'app:repairRuntime', 'app:uninstall'
 ];
 
 contextBridge.exposeInMainWorld('mirage', {
@@ -46,6 +46,9 @@ contextBridge.exposeInMainWorld('mirage', {
     }
     if (channel === 'window:maximized') {
       ipcRenderer.on('window:maximized', (e, flag) => callback(flag));
+    }
+    if (channel === 'window:closeAsk') {
+      ipcRenderer.on('window:closeAsk', (e, data) => callback(data));
     }
   }
 });

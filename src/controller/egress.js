@@ -33,13 +33,24 @@ const IP_SERVICES = [
   { host: 'v4.ident.me', path: '/' },
   { host: 'api.ip.sb', path: '/ip' },
   { host: 'icanhazip.com', path: '/' },
-  { host: 'ipv4.icanhazip.com', path: '/' }
+  { host: 'ipv4.icanhazip.com', path: '/' },
+  { host: 'api.ipify.org', path: '/' },
+  { host: 'ifconfig.me', path: '/ip' }
+];
+// 代理出口取证专用纯 IPv4 回显源（与浏览器页面内 getEgressIpFast 同源同序，避免出口 NAT 池/不同源导致“IP 不一致”误判）
+const PROXY_IP_SERVICES = [
+  { host: 'v4.ident.me', path: '/' },
+  { host: 'api.ipify.org', path: '/' },
+  { host: 'ipv4.icanhazip.com', path: '/' },
+  { host: 'api.ip.sb', path: '/ip' }
 ];
 const DEFAULT_SERVICES = IP_SERVICES.slice(0, 2);
 
 function pickIp(text) {
-  const m = String(text || '').match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/);
-  return m ? m[0] : '';
+  const m = String(text || '').match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/);
+  if (!m) return '';
+  const parts = m[1].split('.').map(x => Number(x));
+  return parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? m[1] : '';
 }
 
 /** 在已建立的隧道 socket 上完成 TLS + HTTP GET，返回响应正文 */
@@ -356,14 +367,57 @@ async function egressViaProxy(proxy, opts) {
   }
 }
 
+/**
+ * 并行出口 IP 取证（同一代理同时问多个回显服务，谁先返回有效 IPv4 用谁）。
+ *
+ * 为什么需要：单一回显服务经某些节点可能被限流/不可达，串行重试会拖满整个超时预算，
+ * 导致"节点其实能上 Google，却被误判为不可用"（用户反馈新建环境选订阅节点总提示 IP 不可用）。
+ * 并行竞速把"可用节点"的判定时间压到最快服务的 RTT，失败时总耗时仍受绝对 deadline 约束。
+ */
+function egressViaProxyParallel(proxy, opts) {
+  const o = opts || {};
+  const timeout = o.timeout || 8000;
+  const services = (o.services || PROXY_IP_SERVICES).slice(0, 4);
+  return new Promise((resolve) => {
+    let settled = false;
+    let pending = services.length;
+    let lastError = '';
+    const finish = (r) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hard);
+      resolve(r);
+    };
+    const hard = setTimeout(() => finish({ ip: '', error: lastError || '超时' }), timeout + 500);
+    if (!pending) return finish({ ip: '', error: '无可用回显服务' });
+    services.forEach((svc) => {
+      let called = false;
+      const done = (r) => {
+        if (called) return;
+        called = true;
+        pending--;
+        if (r && r.ip && IPV4_RE.test(r.ip)) return finish({ ip: r.ip, service: svc.host });
+        if (r && r.error) lastError = r.error;
+        if (pending === 0) finish({ ip: '', error: lastError || '不可用' });
+      };
+      try {
+        Promise.resolve(egressViaProxy(proxy, Object.assign({}, o, { timeout, services: [svc] })))
+          .then(done, (e) => done({ ip: '', error: String(e) }));
+      } catch (e) { done({ ip: '', error: String(e) }); }
+    });
+  });
+}
+
 module.exports = {
   IP_SERVICES,
+  PROXY_IP_SERVICES,
   pickIp,
   bodyOf,
   httpsGetOverSocket,
   egressViaHttpProxy,
   egressViaSocks5,
   egressViaProxy,
+  egressViaProxyParallel,
   directEgressIp,
   localPublicIp,
   socks5Connect

@@ -121,25 +121,44 @@ class CdpClient {
     await this._send(conn, 'Runtime.enable').catch(() => {});
 
     const fp = profile.fingerprint;
-    await this._send(conn, 'Network.setUserAgentOverride', {
-      userAgent: fp.userAgent,
-      acceptLanguage: fp.acceptLanguage,
-      platform: fp.platform,
-      userAgentMetadata: {
-        brands: fp.uaBrands,
-        fullVersionList: fp.uaFullVersionList,
-        fullVersion: fp.uaFullVersion,
-        platform: fp.uaPlatform,
-        platformVersion: fp.uaPlatformVersion,
-        architecture: fp.uaArchitecture,
-        bitness: fp.uaBitness,
-        model: fp.uaModel,
-        mobile: fp.uaMobile,
-        wow64: fp.uaWow64
-      }
-    });
+    // UA-CH 网络层 Client Hints（Sec-CH-UA-*）只能通过 CDP 设置；独立 try/catch，绝不因参数校验失败阻断指纹脚本注册。
+    // 注意 acceptLanguage 不能带 ;q= 权重，否则 Chromium 会把 'zh;q=0.9' 整段当成 navigator.languages 的元素。
+    try {
+      const cleanLang = Array.isArray(fp.languages) && fp.languages.length ? fp.languages.join(',') : 'zh-CN,zh';
+      const meta = {
+        brands: fp.uaBrands || [],
+        fullVersionList: fp.uaFullVersionList || fp.uaBrands || [],
+        fullVersion: fp.uaFullVersion || '',
+        platform: fp.uaPlatform || 'Windows',
+        platformVersion: fp.uaPlatformVersion || '10.0.0',
+        architecture: fp.uaArchitecture || 'x86',
+        bitness: fp.uaBitness || '64',
+        model: fp.uaModel || '',
+        mobile: !!fp.uaMobile,
+        wow64: !!fp.uaWow64
+      };
+      await this._send(conn, 'Network.setUserAgentOverride', {
+        userAgent: fp.userAgent,
+        acceptLanguage: cleanLang,
+        platform: fp.platform || 'Win32',
+        userAgentMetadata: meta
+      });
+    } catch (e) {
+      this.logger.warn('Network.setUserAgentOverride 失败（不影响页面指纹脚本）', { err: String(e) });
+    }
 
     await this._send(conn, 'Page.addScriptToEvaluateOnNewDocument', { source: script });
+
+    // 对已加载但尚未注入的文档（如 about:blank / file:// 新标签页）立即执行一次，避免等不到 reload 而裸奔
+    try {
+      const chk = await this._send(conn, 'Runtime.evaluate', {
+        expression: 'window.__mirageFpApplied ? "1" : "0"', returnByValue: true
+      });
+      const hasFp = chk && chk.result && chk.result.value === '1';
+      if (!hasFp) {
+        await this._send(conn, 'Runtime.evaluate', { expression: script, returnByValue: false }).catch(() => {});
+      }
+    } catch (e) {}
 
     // 代理认证：在此 target WS 上启用 Fetch 域（Fetch 只能在 target-level WS 上工作）
     this._setupProxyAuthOnTarget(conn, profile);
@@ -149,7 +168,7 @@ class CdpClient {
     // 后续 verifyFingerprint / getEgressIpFast 自带重试，页面就绪后自然读到注入结果。
     try {
       const url = target.url || '';
-      // 本地占位页 /blank 马上会被导航到检测页，无需 reload（还能避免与后续导航抢跑）
+      // 本地占位页 /blank 马上会被导航到检测页，无需 reload；file:// 页面已由 preload 注入无需 reload
       if (url && !url.startsWith('devtools://') && /^https?:/i.test(url)) {
         await this._send(conn, 'Page.reload', {});
         this.logger.info('页面已刷新以注入指纹', { target: (target.id || '').slice(0, 12), url: url.slice(0, 80) });
@@ -593,7 +612,7 @@ class CdpClient {
     const budget = Math.max(2500, Math.min(8000, timeoutMs || 6000));
     const per = Math.max(1500, budget - 900);
     const expr = '(async function(){' +
-      'var urls=["https://v4.ident.me/","https://ipv4.icanhazip.com/","https://api.ip.sb/ip"];' +
+      'var urls=["https://v4.ident.me/","https://api.ipify.org/","https://ipv4.icanhazip.com/","https://api.ip.sb/ip"];' +
       'function one(u){return new Promise(function(res,rej){var t=setTimeout(function(){rej(new Error("timeout"))},' + per + ');' +
       'fetch(u,{cache:"no-store"}).then(function(r){return r.text()}).then(function(txt){clearTimeout(t);res(txt)}).catch(function(e){clearTimeout(t);rej(e)})})}' +
       'try{return await Promise.any(urls.map(one));}catch(e){return "";}' +

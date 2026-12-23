@@ -32,6 +32,28 @@ function isPortFree(port) {
   });
 }
 
+/** 等待本地端口开始监听（mihomo 热加载 listeners 后端口可能延迟百毫秒级就绪） */
+function waitPortOpen(port, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs || 2000);
+  return new Promise((resolve) => {
+    const check = () => {
+      if (Date.now() > deadline) return resolve(false);
+      const sock = net.connect(port, '127.0.0.1');
+      let done = false;
+      const fin = (ok) => {
+        if (done) return; done = true;
+        try { sock.destroy(); } catch (e) {}
+        if (ok) return resolve(true);
+        setTimeout(check, 100);
+      };
+      sock.setTimeout(500, () => fin(false));
+      sock.on('connect', () => fin(true));
+      sock.on('error', () => fin(false));
+    };
+    check();
+  });
+}
+
 class ProxyChannelManager {
   /**
    * @param {object} deps { logger, profiles, proxyCore, regionFromName, dataDir }
@@ -206,15 +228,24 @@ class ProxyChannelManager {
       const current = (core.getChannels() || []).map(c => c.key + ':' + c.port).sort().join(',');
       const want = channels.map(c => c.key + ':' + c.port).sort().join(',');
       if (current !== want) {
-        await core.syncChannels(channels);
+        try {
+          await core.syncChannels(channels);
+        } catch (e) {
+          return { ok: false, error: '同步环境代理通道失败：' + String((e && e.message) || e) };
+        }
       }
       return { ok: true, restarted: false };
     }
     const subText = this.readSubscription();
     if (!subText) return { ok: false, error: '尚未导入订阅节点（请到「IP 代理池 → 导入订阅」导入）' };
     if (!core.isBinaryReady()) return { ok: false, error: '代理内核未就绪（mihomo.exe 缺失），请重新导入订阅以自动下载' };
-    await core.start(subText, channels);
-    return { ok: true, restarted: true };
+    try {
+      await core.start(subText, channels);
+      return { ok: true, restarted: true };
+    } catch (e) {
+      // v2.6：内核启动失败必须结构化返回（绝不能把异常直接抛给上层导致界面拿不到可读原因）
+      return { ok: false, error: String((e && e.message) || e) };
+    }
   }
 
   /**
@@ -244,6 +275,14 @@ class ProxyChannelManager {
     // 2) 内核运行 + 通道生效（必须先启动内核，才能拿到订阅节点清单）
     const coreRes = await this.ensureCoreWithChannels();
     if (!coreRes.ok) return { ok: false, error: coreRes.error };
+    // 2.1) 等新分配的 listener 端口真正开始监听（热加载 listeners 有短暂延迟；
+    //      旧实现立刻 switchEnvNode + 取证，偶发 CONNECT 失败被误判为"当前节点不可用"）
+    if (!(await waitPortOpen(ch.port, 2500))) {
+      try {
+        await this.proxyCore.syncChannels(this.allChannels());
+        await waitPortOpen(ch.port, 1500);
+      } catch (e) { /* 下面仍会给出明确错误 */ }
+    }
 
     // 3) 节点：用户明确指定的 > 已有节点 > 自动挑（挑的时候内核对节点清单已就绪）
     //    关键（v2.5.0）：**绝不静默换节点**。
@@ -285,10 +324,16 @@ class ProxyChannelManager {
     //    v2.5.0：本机 IP 查询与出口取证**并行**，减少启动等待。
     let switchedFrom = '';
     let directHit = false;
-    const [localIp, rawIp] = await Promise.all([
+    let [localIp, rawIp] = await Promise.all([
       this.localEgressIp(),
-      this.proxyCore.egressIpViaPort(ch.port, 6000)
+      this.proxyCore.egressIpViaPort(ch.port, 8000)
     ]);
+    // 节点刚切换 / listener 刚建立时，首次取证可能遇到瞬时失败：小延迟再取一次
+    // （避免"节点其实可用，却提示当前 IP 不可用"的误判）；只重试一次且总耗时可控。
+    if (!rawIp) {
+      await new Promise(r => setTimeout(r, 500));
+      rawIp = await this.proxyCore.egressIpViaPort(ch.port, 6000);
+    }
     const isDirectNode = (ip) => !!(ip && localIp && ip === localIp);
     let egressIp = rawIp || '';
     if (isDirectNode(egressIp)) {

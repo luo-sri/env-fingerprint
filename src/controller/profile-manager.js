@@ -67,7 +67,12 @@ class ProfileManager {
     const proxyInput = o.proxy || st.proxyTemplate || {};
     const optionsInput = Object.assign({}, o.options || {});
     if (!optionsInput.timezone && st.defaultTimezone) optionsInput.timezone = st.defaultTimezone;
-    if (!optionsInput.language && st.defaultLanguage) optionsInput.language = st.defaultLanguage;
+    if (!optionsInput.language) {
+      // v2.6（需求10）：「默认语言」已改为应用界面语言；新环境默认语言跟随界面语言
+      // （旧的 defaultLanguage 仅作历史兼容，不再作为独立的新环境语言设置）。
+      const ui = st.uiLanguage || (st.defaultLanguage && st.defaultLanguage !== 'auto' ? st.defaultLanguage : '') || 'zh-CN';
+      optionsInput.language = ui;
+    }
     this.data.counter = (this.data.counter || 0) + 1;
     const seed = fpGen.randomSeed();
     const profile = {

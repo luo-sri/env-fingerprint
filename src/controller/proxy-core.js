@@ -33,7 +33,7 @@ const CHANNEL_PORT_MAX = 42999;
  * @returns {string[]}
  */
 function parseProxyNames(cfgText) {
-  const lines = String(cfgText || '').split(/\r?\n/);
+  const lines = String(cfgText || '').replace(/^\uFEFF/, '').split(/\r?\n/);
   let inProxies = false;
   const names = [];
   for (const raw of lines) {
@@ -47,19 +47,23 @@ function parseProxyNames(cfgText) {
     if (!t.startsWith('-')) continue;
     const inline = /\{(.*)\}/.exec(t);
     if (inline) {
-      const m = /(?:^|,)\s*name\s*:\s*(?:'([^']*)'|"([^"]*)"|([^,}]+))/.exec(inline[1]);
+      const m = /(?:^|,|\{)\s*name\s*:\s*(?:'([^']*)'|"([^"]*)"|([^,}]+))/.exec(inline[1]);
       if (m) names.push(String(m[1] || m[2] || m[3] || '').trim());
     } else {
       const m = /^-\s*name\s*:\s*(?:'([^']*)'|"([^"]*)"|(.+))$/.exec(t);
       if (m) names.push(String(m[1] || m[2] || m[3] || '').trim());
     }
   }
-  return names.filter(Boolean);
+  // 去重并保持顺序（mihomo 不允许重名），并剔除流量/套餐信息伪节点
+  return [...new Set(names.map(x => String(x || '').trim()).filter(n => n && !PSEUDO_NODE_RE.test(n)))];
 }
+
+// 机场常把"剩余流量/套餐到期/官网"等信息伪装成节点写进 proxies（v2.6：统一过滤，避免混进节点列表与策略组）
+const PSEUDO_NODE_RE = /剩余流量|距离下次|套餐到期|到期时间|重置剩余|官网|过期时间|expire\s*:|traffic/i;
 
 /** 删除配置中的某个顶层块（含其所有缩进内容） */
 function stripTopBlock(cfg, key) {
-  const lines = String(cfg || '').split(/\r?\n/);
+  const lines = String(cfg || '').replace(/^\uFEFF/, '').split(/\r?\n/);
   const out = [];
   let skipping = false;
   for (const raw of lines) {
@@ -69,39 +73,68 @@ function stripTopBlock(cfg, key) {
       if (isTop && new RegExp('^' + key + '\\s*:').test(t)) { skipping = true; continue; }
       out.push(raw);
     } else {
-      // 块内内容：缩进行或以 '-' 开头的行
       if (isTop && !t.startsWith('-')) { skipping = false; out.push(raw); }
       else if (t === '') { out.push(raw); }
-      // 其余（缩进行 / 顶格 '-'）丢弃
     }
   }
   return out.join('\n');
 }
 
-/** 在某个顶层块末尾追加行（块不存在则在文件末尾新建） */
+/**
+ * 在某个顶层块末尾追加序列项，并把块内既有列表项统一规范为 2 空格缩进。
+ * 背景（v2.6 实测重大故障）：订阅的 proxy-groups 常见 4 空格缩进（`    - {...}`），
+ * 旧实现直接追加 2 空格的 `- {...}` → 同一 YAML 序列缩进不一致，mihomo 报
+ * "yaml: line N: did not find expected key" 拒绝启动；订阅文件已落盘，导致重装/重启后依然启动内核失败。
+ */
 function appendToBlock(cfg, key, linesToAdd) {
-  const lines = String(cfg || '').split(/\r?\n/);
+  const lines = String(cfg || '').replace(/^\uFEFF/, '').split(/\r?\n/);
   let start = -1;
   for (let i = 0; i < lines.length; i++) {
     if (!/^\s/.test(lines[i]) && new RegExp('^' + key + '\\s*:').test(lines[i].trim())) { start = i; break; }
   }
+  const insert = linesToAdd.map(l => '  ' + l);
   if (start < 0) {
-    return lines.join('\n').replace(/\s*$/, '\n') + key + ':\n' + linesToAdd.map(l => '  ' + l).join('\n') + '\n';
+    return lines.join('\n').replace(/\s*$/, '\n') + key + ':\n' + insert.join('\n') + '\n';
   }
+  // 找块结束位置：下一个顶格非空、非注释、非 '-' 开头的键行
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i++) {
     const l = lines[i];
-    if (l && !/^\s/.test(l) && !l.trim().startsWith('-')) { end = i; break; }
+    if (l && !/^\s/.test(l) && !l.trim().startsWith('-') && !l.trim().startsWith('#')) { end = i; break; }
   }
-  const insert = linesToAdd.map(l => '  ' + l);
-  const merged = lines.slice(0, end).concat(insert, lines.slice(end));
+  // 如果块头是 `proxy-groups: []` 这类空行内数组，先展开成块形式
+  if (/\[\s*\]\s*$/.test(lines[start])) {
+    lines[start] = key + ':';
+  } else if (/\[[\s\S]*\]/.test(lines[start].slice(lines[start].indexOf(':') + 1))) {
+    // 行内数组写法（极罕见）：不动块头，保持原样并直接追加会坏，因此仅在非块序列时退回原逻辑
+  }
+  // 规范化块内缩进：以块内 '- ' 列表项的最小缩进为基准平移所有非空行到 2 空格
+  const block = lines.slice(start + 1, end);
+  let minItemIndent = Infinity;
+  for (const l of block) {
+    if (!l.trim() || l.trim().startsWith('#')) continue;
+    const m = /^(\s*)-\s/.exec(l);
+    if (m) minItemIndent = Math.min(minItemIndent, m[1].length);
+  }
+  let normBlock = block;
+  if (isFinite(minItemIndent) && minItemIndent !== 2) {
+    const delta = minItemIndent - 2;
+    normBlock = block.map((l) => {
+      if (!l.trim()) return l;
+      const cur = (l.match(/^(\s*)/) || [''])[0].length;
+      const next = Math.max(2, cur - delta);
+      return ' '.repeat(next) + l.slice(cur);
+    });
+  }
+  // 去掉块尾多余空行，保持拼接干净
+  while (normBlock.length && !normBlock[normBlock.length - 1].trim()) normBlock.pop();
+  const merged = lines.slice(0, start + 1).concat(normBlock, insert, lines.slice(end));
   return merged.join('\n');
 }
 
 function yamlSafe(s) {
-  const v = String(s == null ? '' : s);
-  if (/^[A-Za-z0-9_.:\/\- ]+$/.test(v) && !/[:#]/.test(v) && !/^(true|false|null|yes|no)$/i.test(v.trim())) return v;
-  return "'" + v.replace(/'/g, "''") + "'";
+  // 统一单引号包裹并转义内部单引号：避免纯数字节点名（如 "01"）被 YAML 当成整数，或冒号/井号破坏结构
+  return "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'";
 }
 
 function getRandomPort() {
@@ -330,7 +363,11 @@ class ProxyCore {
     //    进而让 syncChannels 的"现状 vs 期望"比较永远不相等（每次都白热加载一次）。
     this.channels = [];
     if (chs.length > 0) {
-      const nodeNames = parseProxyNames(cfg);
+      let nodeNames = parseProxyNames(cfg);
+      if (nodeNames.length === 0) {
+        // 内置 YAML 解析失败（特殊格式/转义）→ 用订阅解析器兜底，避免通道/listener 没生成
+        try { nodeNames = [...new Set(require('./subscription').parseSubscription(cfg).nodes.map(n => n.name).filter(Boolean))]; } catch (e) {}
+      }
       this.nodes = nodeNames.slice();
       if (nodeNames.length === 0) {
         // 没有任何节点，无法建立通道
@@ -370,12 +407,41 @@ class ProxyCore {
   getNodes() { return this.nodes || []; }
 
   /**
+   * 以内核 `/proxies` API 为准返回订阅节点名（排除内置代理与策略组）。
+   * 为什么需要：自定义 YAML 解析遇到行内/跨行/特殊转义可能漏节点，
+   * 导致"订阅解析出 45 个，但导入代理池只入库一部分、或新建环境找不到节点"。
+   * 内核能正常启动就说明它实际加载的节点清单是唯一权威来源。
+   */
+  async getKernelProxyNames() {
+    if (!this.running) return [];
+    try {
+      const r = await this._api('GET', '/proxies');
+      const proxies = (r && r.proxies) || r || {};
+      const BUILTIN = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'PASS-RULE', 'COMPATIBLE', 'GLOBAL']);
+      const GROUP_TYPES = /^(Selector|URLTest|Fallback|LoadBalance|Relay|Pass|PassRule|Reject|RejectDrop|Compatible|Direct)$/i;
+      const out = [];
+      for (const [name, info] of Object.entries(proxies)) {
+        if (!name || BUILTIN.has(name)) continue;
+        if (!info || typeof info !== 'object') continue;
+        if (Array.isArray(info.all)) continue;              // 策略组
+        if (info.type && GROUP_TYPES.test(String(info.type))) continue;
+        // 节点一定有 type；即使没有 history 也收（刚启动尚未探测）；排除伪节点与重名
+        if (!info.type || PSEUDO_NODE_RE.test(name) || out.includes(name)) continue;
+        out.push(name);
+      }
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /**
    * 启动内核（优先固定端口 7897，被占用则随机）
    * @param {string} subText 订阅 YAML
    * @param {Array} channels 每环境通道
    */
   async start(subText, channels) {
-    if (this.running) await this.stop();
+    if (this.running || this.proc) await this.stop();
     if (!this.isBinaryReady()) {
       throw new Error('代理内核未就绪，请先下载（mihomo.exe）');
     }
@@ -408,19 +474,24 @@ class ProxyCore {
     // 等待控制端口就绪（失败时用 -t 复验配置并抛出具体原因，便于用户定位）
     try {
       await this._waitPort(this.controllerPort, 8000);
+      // 再确认确实是我们的内核在响应（避免端口被其它进程偶然占用）
+      await this._api('GET', '/version');
     } catch (e) {
       const reason = this.validateConfig();
       this.logger.error('代理内核启动失败', { reason, configPath: this.configPath });
-      try { this.proc.kill(); } catch (e2) {}
-      this.proc = null;
-      this.running = false;
+      this._killTree(child, child.pid);
+      try { await this.stop(); } catch (e2) {}
       throw new Error('代理内核启动失败：' + (reason || '控制端口未就绪（配置或节点异常）'));
     }
     this.running = true;
-    this.logger.info('代理内核已启动', { mixedPort: this.mixedPort, controllerPort: this.controllerPort, pid: child.pid, channels: this.channels.length });
+    // 以内核实际加载的节点清单为准（YAML 解析可能漏节点/转义差异）
+    const kernelNodes = await this.getKernelProxyNames();
+    if (kernelNodes.length) this.nodes = kernelNodes;
+    this.logger.info('代理内核已启动', { mixedPort: this.mixedPort, controllerPort: this.controllerPort, pid: child.pid, channels: this.channels.length, nodes: this.nodes.length });
 
     child.on('exit', (code) => {
       this.logger.info('代理内核退出', { code });
+      if (this.proc !== child) return; // 已被新进程替换：旧进程退出事件不能清空新状态
       this.running = false;
       this.proc = null;
       this.mixedPort = 0;
@@ -428,6 +499,18 @@ class ProxyCore {
       this.channels = [];
     });
     return { mixedPort: this.mixedPort, controllerPort: this.controllerPort, channels: this.channels, nodes: this.nodes };
+  }
+
+  /** 强制结束进程树（Windows 下 mihomo 若有子进程也能一并清理） */
+  _killTree(child, pid) {
+    try {
+      if (pid && process.platform === 'win32') {
+        const { spawnSync } = require('child_process');
+        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
+      } else if (child) {
+        child.kill();
+      }
+    } catch (e) {}
   }
 
   /**
@@ -522,60 +605,18 @@ class ProxyCore {
    */
   async egressIpViaPort(port, timeout) {
     if (!this.running || !port) return '';
-    const tls = require('tls');
-    const services = [
-      { host: 'v4.ident.me', path: '/' },
-      { host: 'api.ip.sb', path: '/ip' }
-    ];
-    const deadline = Date.now() + (timeout || 12000);
-    for (const svc of services) {
-      if (Date.now() >= deadline) break;
-      const ip = await new Promise((resolve) => {
-        const sock = new net.Socket();
-        let settled = false;
-        let hard = null;
-        const finish = (v) => {
-          if (settled) return; settled = true;
-          if (hard) clearTimeout(hard);
-          try { sock.destroy(); } catch (_) {}
-          resolve(v);
-        };
-        // 绝对上限：socket 的 idle 超时会被任何数据活动重置，慢速滴流的代理会让它永不触发
-        hard = setTimeout(() => finish(''), Math.max(3000, deadline - Date.now()));
-        sock.setTimeout(Math.max(3000, deadline - Date.now()), () => finish(''));
-        sock.on('error', () => finish(''));
-        sock.connect(port, '127.0.0.1', () => {
-          sock.write('CONNECT ' + svc.host + ':443 HTTP/1.1\r\nHost: ' + svc.host + ':443\r\n\r\n');
-          let raw = Buffer.alloc(0);
-          const onData = function (d) {
-            raw = Buffer.concat([raw, d]);
-            const idx = raw.indexOf('\r\n\r\n');
-            if (idx < 0) {
-              if (raw.length > 4096) finish('');
-              return;
-            }
-            const head = raw.slice(0, idx).toString('latin1');
-            if (!/ 200 /.test(head) && !/^HTTP\/1\.[01] 200/.test(head)) { finish(''); return; }
-            sock.removeListener('data', onData);
-            const rest = raw.slice(idx + 4);
-            if (rest.length > 0) sock.unshift(rest);
-            const tlsSock = tls.connect({ socket: sock, servername: svc.host }, () => {
-              tlsSock.write('GET ' + svc.path + ' HTTP/1.1\r\nHost: ' + svc.host + '\r\nUser-Agent: curl/8.0\r\nAccept: */*\r\nConnection: close\r\n\r\n');
-            });
-            let body = '';
-            tlsSock.on('data', (d2) => { body += d2.toString('utf8'); });
-            tlsSock.on('end', () => {
-              const m = body.match(/(\d{1,3}\.){3}\d{1,3}/);
-              finish(m ? m[0] : '');
-            });
-            tlsSock.on('error', () => finish(''));
-          };
-          sock.on('data', onData);
-        });
-      });
-      if (ip && /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip)) return ip;
+    // 使用并行多回显服务取证：单一回显服务经某些节点可能被限流/阻断，
+    // 旧实现只问 v4.ident.me / api.ip.sb，会导致"节点明明能上外网却被判不可用"。
+    try {
+      const { egressViaProxyParallel } = require('./egress');
+      const r = await egressViaProxyParallel(
+        { host: '127.0.0.1', port, scheme: 'http' },
+        { timeout: Math.max(2500, timeout || 8000) }
+      );
+      return (r && r.ip) || '';
+    } catch (e) {
+      return '';
     }
-    return '';
   }
 
   /** 用 mihomo -t 校验当前配置，返回错误摘要（成功返回空串） */
@@ -604,15 +645,25 @@ class ProxyCore {
     }
   }
 
-  /** 停止内核 */
+  /** 停止内核（等待进程真正退出，避免旧进程仍占用 mixed-port 导致重启失败） */
   async stop() {
-    if (this.proc) {
-      try { this.proc.kill(); } catch (e) {}
-      this.proc = null;
-    }
+    const child = this.proc;
+    const pid = child && child.pid;
+    if (pid) this._killTree(child, pid);
+    else if (child) { try { child.kill(); } catch (e) {} }
+    this.proc = null;
     this.running = false;
     this.mixedPort = 0;
     this.controllerPort = 0;
+    this.channels = [];
+    // 等端口释放（最多 1.5s），否则快速重启时 isPortFree 仍能看到刚退出进程占用的端口
+    if (pid) {
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 120));
+        if (child.exitCode !== null || child.signalCode) break;
+      }
+    }
   }
 
   /** 通过 external-controller API 调用 */
@@ -685,6 +736,10 @@ module.exports = {
   MIHOMO_VERSION,
   MIHOMO_URL,
   parseProxyNames,
+  appendToBlock,
+  stripTopBlock,
+  yamlSafe,
+  PSEUDO_NODE_RE,
   CHANNEL_PORT_MIN,
   CHANNEL_PORT_MAX
 };

@@ -14,6 +14,7 @@ const net = require('net');
 const http = require('http');
 const { app } = require('electron');
 const { buildProxyArg } = require('./chrome-launcher');
+const { buildInjectionScript } = require('../shared/fp-script');
 
 function getRandomPort() {
   return new Promise((resolve, reject) => {
@@ -141,6 +142,9 @@ class EnvBrowserLauncher {
       url: opts.url || 'about:blank',
       proxyServer,
       lang: (profile.fingerprint && profile.fingerprint.languages && profile.fingerprint.languages[0]) || 'zh-CN',
+      fingerprint: profile.fingerprint || null,
+      fpScript: profile.fingerprint ? buildInjectionScript(profile.fingerprint) : '',
+      acceptLanguageHeader: (profile.fingerprint && profile.fingerprint.acceptLanguage) || '',
       dataDir: userDataDir,
       iconPath,
       ephemeral: !!opts.ephemeral

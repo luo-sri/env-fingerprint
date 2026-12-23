@@ -37,9 +37,9 @@ git push -u origin main
 
 | 位置 | 字段 |
 |---|---|
-| `package.json` | `"version": "2.4.3"` |
-| `src/ui/index.html` | `<p>版本 2.4.3</p>` |
-| `docs/PROJECT_CHANGELOG.md` | 顶部新增 `## v2.4.3（日期 简述）` |
+| `package.json` | `"version": "2.6.0"`（窗口版本徽章由 `app:version` 自动读取，无需手改 HTML） |
+| `package-lock.json` | 根 `version` 同步更新 |
+| `docs/PROJECT_CHANGELOG.md` | 顶部新增 `## v2.6.0（日期 简述）` |
 
 ### 1.2 跑测试
 
@@ -59,22 +59,22 @@ npm run test:sources     # 需要网络
 npm run build:win
 ```
 
-产物（`dist/`）：
+产物（`dist/`，本地产物保留中文名便于辨别）：
 
 | 文件 | 说明 |
 |---|---|
-| `浏览器环境指纹插件-安装包-x.y.z.exe` | NSIS 安装包（可选安装目录、建桌面/开始菜单快捷方式、带卸载） |
-| `浏览器环境指纹插件-便携版-x.y.z.exe` | 便携版，双击即用 |
+| `指纹环境浏览器-安装包-x.y.z.exe` | NSIS 安装包（可选安装目录、建桌面/开始菜单快捷方式、免 UAC、带自定义卸载选择页） |
+| `指纹环境浏览器-便携版-x.y.z.exe` | 便携版，双击即用（免 UAC） |
 | `win-unpacked/` | 解包目录，用于排查"打包后才出现"的问题 |
 
 ### 1.4 冒烟测试（必做）
 
-1. 双击 `Setup` 安装到默认目录 → 桌面快捷方式能启动；
-2. 界面版本号显示正确；
-3. 「设置 → Chrome 路径」能探测到本机 Chrome；
-4. 新建一个环境 → 启动 → 检测页能打开；
+1. 静默安装到临时目录（`/S /D=D:\mirage-test-install`，全程不弹 UAC）→ 桌面快捷方式指向正确；
+2. 启动已安装应用（建议用 `MIRAGE_DATA_DIR` 隔离）→ 版本号显示正确、检测页正常打开；
+3. 覆盖安装一次新版 → 确认原有 JSON 配置与订阅 `subscription.yaml` SHA-256 完全不变、旧品牌失效快捷方式被清理；
+4. 卸载用 `/S /KEEPUSERDATA`（或未加删除参数的默认卸载）→ 应用文件与快捷方式移除，个人数据保留；
 5. 检查 `<安装目录>\resources\mihomo\` 里三个文件都在；
-6. 卸载 → 确认 `%APPDATA%\浏览器环境指纹插件\` 数据**没有被删**（升级不丢配置）。
+6. **`/DELETEUSERDATA` 只允许在完全隔离/虚拟机环境测试**，切勿在存有真实用户数据的电脑上运行。
 
 ### 1.5 打 tag 并推送
 
@@ -99,17 +99,23 @@ git push origin main --tags
 
 网页操作：**Releases → Draft a new release** → 选 `v2.4.5` → 上传 `dist/` 里两个 exe → 粘贴 CHANGELOG 对应段落 → Publish。
 
-或用 `gh` CLI：
+或用 `gh` CLI（**必须先复制为英文附件名再上传**）：
 
 ```bash
-gh release create v2.4.5 \
-  dist/浏览器环境指纹插件-安装包-2.4.5.exe \
-  dist/浏览器环境指纹插件-便携版-2.4.5.exe \
-  --title "v2.4.5" \
-  --notes-file docs/RELEASE_NOTES_2.4.5.md
+mkdir -p .tmp/release-upload
+cp "dist/指纹环境浏览器-安装包-x.y.z.exe" .tmp/release-upload/browser-env-fingerprint-Setup-x.y.z.exe
+cp "dist/指纹环境浏览器-便携版-x.y.z.exe" .tmp/release-upload/browser-env-fingerprint-Portable-x.y.z.exe
+gh release create "v2.6.0" \
+  .tmp/release-upload/browser-env-fingerprint-Setup-2.6.0.exe \
+  .tmp/release-upload/browser-env-fingerprint-Portable-2.6.0.exe \
+  --title "v2.6.0" \
+  --notes-file docs/RELEASE_NOTES_2.6.0.md
 ```
 
-> 中文文件名在 GitHub Release 里会被 URL 编码，浏览器下载时显示正常；如果命令行上传遇到编码问题，可先在 `dist` 里改成英文名再传，或直接网页拖拽上传。
+> **关键约束（不可违反）**：
+> 1. GitHub 会把非 ASCII 附件名清洗成 `-.` 乱码，`gh release upload` 上传中文名也会乱码；
+> 2. 应用内更新器 `src/controller/updater.js` 固定匹配 `browser-env-fingerprint-Setup-<version>.exe`（正则 `/Setup.*\.exe$/i`），下载地址也是按此英文名拼出的。
+> 因此 Release 附件名必须是 `browser-env-fingerprint-Setup-x.y.z.exe` 与 `browser-env-fingerprint-Portable-x.y.z.exe`。仓库 slug 若修改必须同步改 `updater.js` 的 `DEFAULT_REPO` 并重新打包，否则旧用户应用内更新会失效。
 
 ---
 

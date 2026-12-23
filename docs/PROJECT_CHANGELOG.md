@@ -1,5 +1,56 @@
 # PROJECT_CHANGELOG — 变更日志
 
+## v2.6.0（2026-12-23 二十项用户反馈专项修复：免 UAC 与卸载数据保护 / 订阅内核与 45 节点全量入库 / 指定节点强制可用 / 换 IP 自选与机选 / 界面语言真实生效 / 关闭询问 / 一键修复 / 客服页 / 三态主题 / 提示版本记忆 / preload 主世界指纹注入 / 完整多标签·无痕·收藏栏 / 官方站点图标 / 宣传与截图更新）
+
+> 详细发布说明、20 项对照表与 SHA-256 见 [RELEASE_NOTES_2.6.0.md](RELEASE_NOTES_2.6.0.md)。
+
+### 1. 安装/升级/卸载与数据保留（#1 #5 #6 #12）
+- `package.json` NSIS：`perMachine:false`、`allowElevation:false`、`packElevateHelper:false`、`deleteAppDataOnUninstall:false`、`include: resources/installer.nsh`；`win.requestedExecutionLevel: "asInvoker"`；本地安装/便携产物名改为 `指纹环境浏览器-安装包/便携版-${version}.exe`。
+- 新增 `resources/installer.nsh`：
+  - `customInit` 在旧版卸载器运行前只读备份 `%APPDATA%` 下当前与历史品牌（`指纹环境浏览器`、`浏览器环境指纹插件`、`MirageBrowser`）的 `mirage-data/*.json*` 与 `subscription.yaml` 到 `$TEMP\mirage-install-backup-$PID`；`customInstall` 恢复备份，删除桌面与开始菜单 `浏览器环境指纹插件*.lnk` 旧品牌快捷方式并重建指向 `$INSTDIR` 的快捷方式。
+  - `customUnWelcomePage` 提供「仅卸载应用保留个人数据（默认）/ 同时删除全部个人数据」单选页；`customUnInit` 解析 `/DELETEUSERDATA`、`/KEEPUSERDATA`、`--delete-app-data`；`customUnInstall` 所有 `RMDir` 仅在 `$MirageDeleteData == "1"` 时执行且只删本应用专属目录。
+- `main.js` 新增 `app:uninstall` IPC（`preload.js` 同步白名单）：关于页「卸载本应用」按钮 + 是否含个人数据勾选 → 清理环境浏览器与内核 → 临时 `.cmd` 等待主进程退出后启动 `Uninstall 指纹环境浏览器.exe` 并传 `/DELETEUSERDATA` 或 `/KEEPUSERDATA`（便携版与源码模式安全提示）。
+- 实测：2.5.1→2.6.0 覆盖安装、重装、`/S /KEEPUSERDATA` 与默认 `/S` 卸载均退出码 0、无 UAC；真实 AppData 14 项配置哈希 0 差异；旧品牌失效快捷方式清理与新快捷方式指向验证通过；便携版隔离启动冒烟通过。
+
+### 2. 代理内核、订阅落盘与 45 节点全量导入（#3 #7 #8）
+- 移除设置里可误触关闭内核的按钮（保留内核运行状态与「重启内核」）。
+- 根治订阅导入三处根因：
+  1) 写 `subscription.yaml` 前强制 `fs.mkdirSync(proxyCore.workDir, { recursive: true })`，修复全新数据目录下 ENOENT 导致订阅文件未落盘、环境回落免费代理/默认组；
+  2) mihomo `proxy-groups` 追加块列表缩进统一为 2 空格，修复与订阅 4 空格缩进冲突导致的 `did not find expected key`；
+  3) `coreStartError` 提升到 `if (encrypted.length > 0 ...)` 块外声明（修复导入已入库却抛 `ReferenceError: coreStartError is not defined`），`currentEgressIp()` 加异常捕获。
+- 导入按内核/解析最长清单去重，45 个节点逐节点写入 `source:'subscription'` 带 `node` 的记录（外加聚合条目并清理下线旧节点）；订阅记录只存 `urlMasked`（所有 query 值替换为 `***`），不存明文 token。
+- 指定订阅节点严格走 core 独立 listener（`env-<key>` select 组）取证，禁止静默换节点与静默降级免费代理。
+
+### 3. 代理池操作（#4 #16）
+- 新增 `#btn-pool-clean`「清理失效IP」按钮；原「重置」改为 `#btn-pool-reset`「清空代理」（带确认弹窗，清空后不再自动拉免费代理，需免费代理由用户自行点「同步代理」）。
+- 无订阅提示条新增右上角关闭按钮 `#btn-subscribe-hint-close`：记录 `dismissedHintVersion`（应用版本号），同版本重启不再提示，版本升级或重装后再次提示。独立三进程重启实测 3/3 通过。
+
+### 4. 换 IP 自选/机选与详情页去重（#9）
+- 卡片「换 IP」不再静默自动更换，统一打开 `#node-modal` 弹窗：节点列表自选 + 「随机更换可用 IP」按钮。
+- 详情页「换 IP / 选节点 / 更换代理」去重为单一「换 IP / 选节点」，并新增「启动环境」按钮。
+
+### 5. 界面语言、关闭询问、一键修复、客服页、三态主题（#10 #11 #13 #14 #15）
+- 新增 `src/ui/i18n.js`：常规页「默认语言」正名为界面语言并支持中/英界面文案真实切换；新环境默认语言跟随界面语言（`profile-manager` 在未设置时回退 `'zh-CN'`，不再落入 `auto` 随机到 `zh-HK`）；`applyRegionFingerprint` 尊重非 `auto` 的已设语言。
+- 常规页 `closeAction` 设置 + 右上角叉号首次/每次询问弹窗 `#close-ask-modal`（最小化到托盘或彻底退出 + 不再询问勾选）；最小化分支 `mainWindow.hide()`。
+- 「环境浏览器」子页新增「一键修复 bug」按钮与确认弹窗（明确告知修复默认运行配置、保留个人环境与代理）：`app:repairRuntime` 保留 `subscription.yaml` 与 geodata、重置运行配置并重启内核。
+- 设置新增「联系客服」页签：QQ `2831392974`（可复制）与「一般在 3 - 7 个工作日内响应并处理」说明。
+- 右上角主题快捷按钮三态图标：亮色太阳、暗色月亮、跟随系统显示器 SVG，随主题即时变化。
+
+### 6. 环境浏览器完整浏览器能力与指纹主世界注入（#19 #20 #18）
+- `src/browser/env-browser.js` + `env-browser.html` + 新增 `env-newtab.html`：完整多标签栏（新建/切换/关闭标签、`+` 按钮）、无痕标签（独立内存 session `mirage-incognito-<tabId>`，不读写磁盘 cookie）、地址栏修改导航、后退/前进/刷新、收藏栏（`Ctrl+D` 收藏当前页、持久化到 `env-browsers/<id>/bookmarks.json`）。每环境独立进程 + 独立 `userData` 互不影响。
+- 新增 `src/browser/fp-preload.js`：内容视图 `webPreferences` 配 `preload: fp-preload.js`（`contextIsolation:false, sandbox:false, nodeIntegration:false, nodeIntegrationInSubFrames:true`），用 `vm.runInThisContext(cfg.fpScript)` 在主世界于页面脚本执行前注入指纹；不暴露任何桥接能力给页面。`env-browser-launcher.js` 将 `fpScript` 与 `acceptLanguageHeader` 写入 `browser-config.json`。
+- `applyProxyToSession` 返回 `setProxy` Promise，初始 `loadURL` 等待代理就绪后执行，防止无痕/新 session 首请求直连；`ses.webRequest.onBeforeSendHeaders` 注入带权重的 `Accept-Language` HTTP 头。
+- `cdp-client.js` 兜底修正：`Network.setUserAgentOverride` 独立 try/catch 且补齐 `architecture/bitness/mobile/wow64` 等 CDP 必填字段默认值；`acceptLanguage` 传干净 tag 列表（不带 `;q=`，避免污染 `navigator.languages`）；`addScriptToEvaluateOnNewDocument` 后增加当前文档未注入时的立即 `Runtime.evaluate` 兜底。
+- 官方图标：`favicon-cache.js` 优先抓站点首页 `<link rel="icon">` 官方声明图标（白名单补 `oaistatic|openai`，覆盖 ChatGPT CDN 图标）→ `/favicon.ico` 与 `apple-touch-icon` → Google s2 / DuckDuckGo，魔数嗅探拒绝 HTML；面板 `buildFavicon` 带 `port`/`up` 经环境代理抓取并缓存。
+- `#confirm-message` 增加 `white-space: pre-line` 支持多行确认文案。
+
+### 7. 宣传、文档、截图与测试（#17）
+- 重写 `README.md`：主标题突出「免费 · 不限环境数量 · 高自定义」、新增与商业指纹浏览器对比表、更新核心特性/架构/安装与卸载数据安全表/FAQ/客服信息、英文 Release 附件名与中文本地产物名对照、SmartScreen 与 UAC 客观说明及 SHA-256 校验指引。
+- 重截 `assets/screenshots/01~05` 五张新版截图（真实 45 节点订阅隔离实例、持续打码 IP/机器码、强制泄漏断言）；更新 GitHub 仓库 `description` 与 `topics`（slug 保持 `env-fingerprint` 以保护自动更新）。
+- 新增 `tests/unit/v26.test.js` 回归测试，单测总数 106 → **109 项全部通过**。
+
+---
+
 ## v2.5.1（2026-12-23 八项体验与架构优化：专业图标 / 官方图标缓存 / 改名与独立环境浏览器 / 设置窗口统一 / 移除独立窗口 / 滚动隔离 / GitHub 入口 / 界面美化）
 
 ### 1. 标题栏图标与最大化

@@ -65,12 +65,13 @@ function parseResponse(buf) {
 }
 
 /** 发起一次 HTTP(S) GET（可经 HTTP 代理 CONNECT），返回 {status, headers, body} */
-function httpGetRaw(urlStr, proxy, timeoutMs) {
+function httpGetRaw(urlStr, proxy, timeoutMs, maxBytes) {
   return new Promise((resolve) => {
     let settled = false;
     let sock = null;
     let tlsSock = null;
     let hard = null;
+    const limit = Math.max(MAX_BYTES, maxBytes || 0);
     const finish = (r) => {
       if (settled) return;
       settled = true;
@@ -90,7 +91,7 @@ function httpGetRaw(urlStr, proxy, timeoutMs) {
     const requestText = 'GET ' + reqPath + ' HTTP/1.1\r\n' +
       'Host: ' + u.host + '\r\n' +
       'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36\r\n' +
-      'Accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8\r\n' +
+      'Accept: text/html,application/xhtml+xml,image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8\r\n' +
       'Accept-Language: zh-CN,zh;q=0.9\r\n' +
       'Accept-Encoding: identity\r\n' +
       'Connection: close\r\n\r\n';
@@ -107,7 +108,7 @@ function httpGetRaw(urlStr, proxy, timeoutMs) {
       };
       socket.on('data', (d) => {
         total += d.length;
-        if (total > MAX_BYTES) { finish({ error: '响应过大' }); return; }
+        if (total > limit) { finish({ error: '响应过大' }); return; }
         chunks.push(d);
       });
       socket.on('end', finishResp);
@@ -229,6 +230,54 @@ function writeCache(cacheDir, key, domain, r) {
   } catch (e) {}
 }
 
+/** 从站点首页 HTML 解析官方声明的图标 URL（优先 SVG/PNG，过滤 data: / 外站追踪） */
+function extractDeclaredIcons(html, domain) {
+  const out = [];
+  const text = String(html || '');
+  const linkRe = /<link\b[^>]*>/gi;
+  let m;
+  while ((m = linkRe.exec(text))) {
+    const tag = m[0];
+    if (!/\brel\s*=\s*['"][^'"]*\b(icon|apple-touch-icon|mask-icon|shortcut)\b/i.test(tag) && !/\brel\s*=\s*(?:icon|apple-touch-icon|mask-icon)[\s/>]/i.test(tag)) continue;
+    const hm = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag);
+    if (!hm) continue;
+    let href = (hm[1] || hm[2] || hm[3] || '').trim().replace(/&amp;/g, '&');
+    if (!href || /^data:/i.test(href) || /^javascript:/i.test(href)) continue;
+    try {
+      const u = new URL(href, 'https://' + domain + '/');
+      if (!/^https?:$/.test(u.protocol)) continue;
+      // 只接受本域或常见官方 CDN/静态域（避免把第三方统计像素当图标）
+      const host = u.hostname.toLowerCase();
+      const d = domain.toLowerCase();
+      if (!(host === d || host.endsWith('.' + d) || d.endsWith('.' + host) ||
+        /(?:favicon|icon|static|cdn|assets|sstatic|googleusercontent|gstatic|ytimg|fbcdn|twimg|githubassets|wikipedia|wikimedia|netflix|oaistatic|openai)/i.test(host))) continue;
+      const abs = u.href;
+      if (!out.includes(abs)) out.push(abs);
+    } catch (e) {}
+  }
+  // 优先 SVG / PNG（清晰且是当前浏览器标签页展示的图标）
+  out.sort((a, b) => {
+    const score = (u) => /\.svg(\?|$)/i.test(u) ? 0 : (/\.png(\?|$)/i.test(u) ? 1 : (/apple-touch-icon/i.test(u) ? 2 : 3));
+    return score(a) - score(b);
+  });
+  return out;
+}
+
+async function fetchDeclaredIcons(domain, proxy, timeoutMs) {
+  const hosts = [domain];
+  if (!/^www\./i.test(domain)) hosts.push('www.' + domain);
+  for (const h of hosts) {
+    try {
+      const r = await httpGetRaw('https://' + h + '/', proxy, timeoutMs, 420 * 1024);
+      if (r && r.status === 200 && r.body) {
+        const icons = extractDeclaredIcons(r.body.toString('utf8'), domain);
+        if (icons.length) return icons;
+      }
+    } catch (e) {}
+  }
+  return [];
+}
+
 /**
  * 获取站点图标（带缓存）
  * @param {{domain:string,key?:string,port?:string|number,up?:string,cacheDir:string,timeoutMs?:number}} opts
@@ -248,17 +297,32 @@ async function getFavicon(opts) {
 
   const task = (async () => {
     const proxy = parseProxy(o.port, o.up);
-    const timeoutMs = o.timeoutMs || 2800;
-    // 第一组：站点自己的官方图标（/favicon.ico、/apple-touch-icon.png）
+    const timeoutMs = o.timeoutMs || 3500;
+
+    // 第一组：读取站点首页 HTML，解析其官方声明的 <link rel="icon|shortcut icon|apple-touch-icon|mask-icon">
+    // 为什么：很多现代站点 /favicon.ico 返回 404 或默认占位图标，真正展示的图标是 <link> 声明的 SVG/PNG；
+    // 只猜 /favicon.ico 会拿到错误图标或失败，检测页只能退化成字母徽标（用户明确反馈不想要自定义文字图标）。
+    const declared = await fetchDeclaredIcons(domain, proxy, timeoutMs);
+    if (declared.length) {
+      const officialDeclared = await firstOk(declared.slice(0, 4).map(u =>
+        fetchFavicon(u, proxy, timeoutMs).then(r => r && r.body ? { buffer: r.body, contentType: r.contentType, source: 'site:link-icon' } : null)
+      ));
+      if (officialDeclared) {
+        writeCache(cacheDir, key, domain, officialDeclared);
+        return { buffer: officialDeclared.buffer, contentType: officialDeclared.contentType, source: officialDeclared.source, cached: false };
+      }
+    }
+    // 第二组：站点自己的官方图标直连路径（/favicon.ico、/apple-touch-icon.png）
     const official = await firstOk([
       fetchFavicon('https://' + domain + '/favicon.ico', proxy, timeoutMs).then(r => r && r.body ? { buffer: r.body, contentType: r.contentType, source: 'site:favicon.ico' } : null),
-      fetchFavicon('https://' + domain + '/apple-touch-icon.png', proxy, timeoutMs).then(r => r && r.body ? { buffer: r.body, contentType: r.contentType, source: 'site:apple-touch-icon' } : null)
+      fetchFavicon('https://' + domain + '/apple-touch-icon.png', proxy, timeoutMs).then(r => r && r.body ? { buffer: r.body, contentType: r.contentType, source: 'site:apple-touch-icon' } : null),
+      fetchFavicon('https://' + domain + '/apple-touch-icon-precomposed.png', proxy, timeoutMs).then(r => r && r.body ? { buffer: r.body, contentType: r.contentType, source: 'site:apple-touch-icon-precomposed' } : null)
     ]);
     if (official) {
       writeCache(cacheDir, key, domain, official);
       return { buffer: official.buffer, contentType: official.contentType, source: official.source, cached: false };
     }
-    // 第二组：官方图标聚合服务兜底
+    // 第三组：官方图标聚合服务兜底（返回的也是站点自己公开的 favicon）
     const fallback = await firstOk([
       fetchFavicon('https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domain) + '&sz=64', proxy, timeoutMs).then(r => r && r.body ? { buffer: r.body, contentType: r.contentType, source: 'google-s2' } : null),
       fetchFavicon('https://icons.duckduckgo.com/ip3/' + encodeURIComponent(domain) + '.ico', proxy, timeoutMs).then(r => r && r.body ? { buffer: r.body, contentType: r.contentType, source: 'duckduckgo' } : null)
@@ -274,4 +338,4 @@ async function getFavicon(opts) {
   return task;
 }
 
-module.exports = { getFavicon, parseProxy, sniffImage, httpGetRaw, fetchFavicon };
+module.exports = { getFavicon, parseProxy, sniffImage, httpGetRaw, fetchFavicon, extractDeclaredIcons };

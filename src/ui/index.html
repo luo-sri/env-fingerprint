@@ -24,7 +24,9 @@
         </button>
         <button id="btn-version" class="version-badge" title="当前版本">v--</button>
         <button id="btn-theme" class="win-btn" title="切换主题" aria-label="切换主题">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>
+          <svg class="ic-theme ic-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>
+          <svg class="ic-theme ic-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7z"/></svg>
+          <svg class="ic-theme ic-monitor" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16v4"/></svg>
         </button>
         <button id="btn-settings" class="win-btn" title="设置" aria-label="设置">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -75,10 +77,9 @@
         <button id="btn-back" class="back-btn">← 返回</button>
         <h3 id="detail-name"></h3>
         <div class="detail-status" id="detail-status"></div>
-        <button id="btn-detail-switch-ip" class="action-btn">🔄 换 IP</button>
-        <button id="btn-detail-nodes" class="action-btn">📋 选节点</button>
+        <button id="btn-detail-launch" class="action-btn primary-launch">▶ 启动环境</button>
+        <button id="btn-detail-switch-ip" class="action-btn" title="选择节点，或让系统随机更换可用 IP">🔄 换IP / 选节点</button>
         <button id="btn-check-ip-one" class="action-btn">🔍 检测 IP</button>
-        <button id="btn-switch-proxy" class="action-btn">🌐 更换代理</button>
         <button id="btn-fpcheck" class="action-btn">🔍 指纹检测</button>
       </div>
       <!-- 代理通道（v2.4：一环境一独立通道，独立出口 IP） -->
@@ -159,7 +160,7 @@
         <div class="form-row">
           <label>语言</label>
           <select id="new-profile-language" class="set-input" style="width: 100%;">
-            <option value="auto">自动（跟随指纹）</option>
+            <option value="auto">自动（跟随应用界面语言）</option>
             <option value="zh-CN">简体中文</option>
             <option value="zh-TW">繁体中文</option>
             <option value="zh-HK">繁体中文（香港）</option>
@@ -239,6 +240,7 @@
             <button class="settings-tab active" data-tab="general">常规</button>
             <button class="settings-tab" data-tab="proxypool">IP 代理池</button>
             <button class="settings-tab" data-tab="chrome">环境浏览器</button>
+            <button class="settings-tab" data-tab="support">联系客服</button>
             <button class="settings-tab" data-tab="about">关于</button>
           </nav>
           <!-- 内容区 -->
@@ -254,11 +256,13 @@
                 </select>
               </div>
               <div class="setting-row">
-                <label>默认语言</label>
+                <div style="flex:1; min-width:0;">
+                  <label>界面语言</label>
+                  <div class="setting-desc">整个应用的界面语言；新建环境未单独指定语言时，默认跟随此界面语言。</div>
+                </div>
                 <select id="set-language" class="set-input">
-                  <option value="auto">自动（跟随指纹）</option>
                   <option value="zh-CN">简体中文</option>
-                  <option value="zh-TW">繁体中文</option>
+                  <option value="zh-TW">繁體中文</option>
                   <option value="en-US">English</option>
                   <option value="ja">日本語</option>
                   <option value="ko">한국어</option>
@@ -266,6 +270,17 @@
                   <option value="fr">Français</option>
                   <option value="es">Español</option>
                   <option value="ru">Русский</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div style="flex:1; min-width:0;">
+                  <label>关闭主窗口时</label>
+                  <div class="setting-desc">点击右上角 × 或按 Alt+F4 时的行为。选「每次询问」会弹窗让你选择最小化或彻底退出，可勾选记住选择。</div>
+                </div>
+                <select id="set-close-action" class="set-input">
+                  <option value="ask">每次询问</option>
+                  <option value="minimize">最小化到后台（托盘）</option>
+                  <option value="quit">彻底退出应用</option>
                 </select>
               </div>
               <div class="setting-row">
@@ -371,7 +386,8 @@
             <!-- IP 代理池 -->
             <div class="tab-panel" data-panel="proxypool">
               <!-- 无订阅时的醒目引导（动态显示） -->
-              <div id="subscribe-hint" class="hidden" style="margin-bottom:10px; padding:12px 14px; border-radius:8px; background:rgba(255,193,7,0.12); border:1px solid rgba(255,193,7,0.45); font-size:12px; line-height:1.7;">
+              <div id="subscribe-hint" class="hidden" style="position:relative; margin-bottom:10px; padding:12px 34px 12px 14px; border-radius:8px; background:rgba(255,193,7,0.12); border:1px solid rgba(255,193,7,0.45); font-size:12px; line-height:1.7;">
+                <button id="btn-subscribe-hint-close" title="关闭提示（更新版本后会再次提示）" style="position:absolute; top:6px; right:8px; border:none; background:transparent; color:var(--text-secondary); font-size:16px; line-height:1; cursor:pointer; padding:2px 4px;">×</button>
                 <div style="font-weight:600; margin-bottom:4px;">⚠️ 当前没有导入订阅，正在使用免费代理</div>
                 <div style="color:var(--text-secondary);">
                   免费代理<b>只能访问普通网站，无法访问 Google / ChatGPT / YouTube 等外网</b>（IP 被风控，属客观限制）。
@@ -397,10 +413,11 @@
                 <button id="btn-pool-add" class="action-btn">+ 添加</button>
                 <button id="btn-pool-subscribe" class="action-btn" style="color: var(--accent); border-color: var(--accent);">📡 导入订阅</button>
                 <button id="btn-pool-test-all" class="action-btn">测试全部</button>
+                <button id="btn-pool-clean" class="action-btn" title="删除检测失败、标记失效或已不可用的代理 IP">🧹 清理失效IP</button>
                 <button id="btn-pool-health" class="action-btn" title="检测失效代理并自动剔除/补充">🩺 健康维护</button>
                 <button id="btn-pool-tag" class="action-btn" title="查询并补全代理 IP 归属地区">🌍 补全地区</button>
                 <button id="btn-pool-sync" class="action-btn" style="background: var(--accent); color: #fff;">🔄 同步代理</button>
-                <button id="btn-pool-reset" class="action-btn">↻ 重置</button>
+                <button id="btn-pool-reset" class="action-btn" title="清空当前所有代理（需要免费代理时请点击「同步代理」）">🗑 清空代理</button>
               </div>
               <div class="pool-toolbar" style="margin-top: 8px;">
                 <label style="font-size: 12px; display: flex; align-items: center; gap: 6px; cursor: pointer;">
@@ -451,8 +468,8 @@
               </div>
               <div class="setting-desc" style="margin: 0 0 14px; line-height: 1.8;">
                 ✅ 每个环境启动的都是本应用内置的<b>独立环境浏览器进程</b>（Chromium 内核 + 应用图标），不再启动你电脑上的 Chrome。<br>
-                ✅ 一个环境对应一个独立浏览器进程与独立数据目录（Cookie / 缓存 / 登录态 / 本地存储互不共享）。<br>
-                ✅ 删除环境时会一并关闭该环境浏览器并删除其数据目录；关闭浏览器不会影响其他环境。
+                ✅ 一个环境对应一个独立浏览器进程与独立数据目录（Cookie / 缓存 / 标签页 / 书签 / 无痕数据 / 登录态互不共享）。<br>
+                ✅ 顶部支持多标签页、无痕标签、收藏栏（收藏当前页）；删除环境时会一并关闭其浏览器并删除数据目录。
               </div>
               <div class="setting-row" style="margin-top: 8px;">
                 <label>代理验证目标</label>
@@ -465,6 +482,29 @@
               <div class="setting-desc" style="margin-top: 8px;">
                 💡 默认用 example.com 验证「代理是否真正生效（出口 IP 是否为代理 IP）」。选 Google/ChatGPT 严格模式时，免费代理大多过不了风控会被筛掉，要稳定访问外网请用付费/住宅代理。
               </div>
+              <div class="feature-card" style="margin-top: 14px;">
+                <div class="feature-head">
+                  <span class="feature-title">🛠 一键修复运行配置</span>
+                </div>
+                <div class="feature-desc">修复内置内核启动失败、残留配置/缓存、端口错乱等运行问题。只重置<strong>运行态</strong>（内核配置/端口/缓存），不会删除或修改你的环境列表、指纹、订阅链接与代理池。</div>
+                <div style="margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                  <button id="btn-repair-runtime" class="action-btn" style="color: var(--accent); border-color: var(--accent);">🛠 一键修复</button>
+                  <span id="repair-result" style="font-size: 11.5px; color: var(--text-dim); line-height: 1.6;"></span>
+                </div>
+              </div>
+            </div>
+            <!-- 联系客服 -->
+            <div class="tab-panel" data-panel="support">
+              <div class="about-info" style="line-height: 1.9;">
+                <h3>💬 联系客服 / 反馈 Bug</h3>
+                <p>使用中遇到问题、发现 Bug 或有功能建议，欢迎直接联系客服 QQ：</p>
+                <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0 8px;">
+                  <span style="font-size: 26px; font-weight: 800; letter-spacing: 1px; color: var(--accent);">2831392974</span>
+                  <button id="btn-copy-qq" class="primary-btn" style="font-size: 12px; padding: 6px 14px;">📋 复制 QQ 号</button>
+                </div>
+                <p>📌 处理时长：一般在 <b>3 - 7 个工作日</b> 内响应并处理，请耐心等待。</p>
+                <p style="color: var(--text-dim); font-size: 12px;">反馈时建议说明：问题现象、操作步骤、应用版本号（标题栏可见），如有报错截图更好，方便快速定位。</p>
+              </div>
             </div>
             <!-- 关于 -->
             <div class="tab-panel" data-panel="about">
@@ -474,7 +514,19 @@
                 <p>内置 Chromium 内核的独立环境浏览器：一个环境 = 独立浏览器进程 + 独立数据目录 + 独立指纹 + 独立代理出口 IP</p>
                 <p>指纹引擎：20+ 维度覆盖（UA/Platform/WebGL/Canvas/时区/语言/硬件等）</p>
                 <p>代理隔离：一环境一独立内核通道 + 独立节点 + 独立出口 IP（对标指纹浏览器）</p>
-                <p>支持：独立环境浏览器 / 身份隔离 / 一键换 IP / 选节点 / 代理池 / 订阅节点 / 自动更新 / 主题切换</p>
+                <p>支持：独立环境浏览器 / 多标签页 / 无痕标签 / 收藏栏 / 身份隔离 / 换 IP / 选节点 / 代理池 / 订阅节点 / 自动更新 / 主题切换</p>
+              </div>
+              <div class="feature-card" style="margin-top: 14px; border-color: rgba(229,72,77,0.35);">
+                <div class="feature-head">
+                  <span class="feature-title" style="color: var(--danger);">🗑 卸载本应用</span>
+                </div>
+                <div class="feature-desc">点击后将自动启动系统卸载程序，按你的选择卸载。个人数据（环境、指纹、订阅、代理池、设置）默认保留，方便下次安装继续使用。</div>
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 10px 0; cursor: pointer;">
+                  <input type="checkbox" id="uninstall-delete-data" style="width: auto; margin: 0;">
+                  同时删除全部个人数据（环境、指纹、订阅、代理池、设置，不可恢复）
+                </label>
+                <button id="btn-uninstall-app" class="danger-btn">卸载本应用</button>
+                <div id="uninstall-result" style="margin-top: 8px; font-size: 12px; color: var(--text-dim);"></div>
               </div>
             </div>
           </div>
@@ -491,7 +543,7 @@
         <h2 id="confirm-title">确认删除</h2>
       </div>
       <div class="modal-body">
-        <p id="confirm-message">确定要删除这个环境吗？此操作不可撤销。</p>
+        <p id="confirm-message" style="white-space: pre-line;">确定要删除这个环境吗？此操作不可撤销。</p>
       </div>
       <div class="modal-footer">
         <button id="btn-confirm-cancel" class="action-btn">取消</button>
@@ -564,45 +616,45 @@
     </div>
   </div>
 
-  <!-- 更换代理弹窗 -->
-  <div id="switch-proxy-modal" class="modal hidden">
+  <!-- 关闭询问弹窗（需求11） -->
+  <div id="close-ask-modal" class="modal hidden">
     <div class="modal-overlay"></div>
-    <div class="modal-content modal-small">
+    <div class="modal-content modal-small" style="max-width: 440px;">
       <div class="modal-header">
-        <h2>🌐 更换代理</h2>
-        <button id="btn-switch-proxy-close" class="modal-close">×</button>
+        <h2>关闭应用</h2>
       </div>
-      <div class="modal-body" id="switch-proxy-body">
-        <p style="margin-bottom: 12px;">从代理池自动测试并切换到可用代理（无需新建环境）：</p>
-        <div style="display: flex; flex-direction: column; gap: 10px;">
-          <button id="btn-switch-overseas" class="primary-btn" style="justify-content: flex-start; padding: 12px;">
-            🌍 切换到海外可用代理（推荐）
-            <span style="font-size: 11px; opacity: 0.8; margin-left: auto;">自动测试海外代理并切换</span>
-          </button>
-          <button id="btn-switch-all" class="action-btn" style="justify-content: flex-start; padding: 12px;">
-            🌐 切换到任意可用代理
-            <span style="font-size: 11px; opacity: 0.8; margin-left: auto;">不限制地区，自动测试全部代理</span>
-          </button>
-        </div>
-        <div id="switch-proxy-result" style="margin-top: 12px; font-size: 12px;"></div>
+      <div class="modal-body">
+        <p style="font-size: 13px; line-height: 1.7;">请选择关闭主窗口后的操作：</p>
+        <label style="display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12.5px; cursor: pointer;">
+          <input type="checkbox" id="close-ask-remember" style="width: auto; margin: 0;">
+          记住我的选择（之后可在「设置 → 常规 → 关闭主窗口时」修改）
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-close-minimize" class="action-btn">最小化到后台</button>
+        <button id="btn-close-quit" class="danger-btn">彻底退出应用</button>
       </div>
     </div>
   </div>
 
-  <!-- 环境节点选择弹窗（v2.4：每个环境独立选订阅节点 → 独立出口 IP） -->
+  <!-- 环境节点/换IP选择弹窗（v2.6 统一入口） -->
   <div id="node-modal" class="modal hidden">
     <div class="modal-overlay"></div>
-    <div class="modal-content" style="max-width: 620px;">
+    <div class="modal-content" style="max-width: 640px;">
       <div class="modal-header">
-        <h2>📋 为该环境选择节点</h2>
+        <h2 id="node-modal-title">🔄 换 IP / 选择节点</h2>
         <button id="btn-node-close" class="modal-close">×</button>
       </div>
-      <div class="modal-body" style="max-height: 65vh;">
+      <div class="modal-body" style="max-height: 68vh;">
         <div id="node-current" style="font-size:12px; margin-bottom:8px; color:var(--text-dim);"></div>
+        <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+          <button id="btn-node-random" class="primary-btn" style="font-size:12px; padding:7px 14px;">🎲 随机更换可用 IP</button>
+          <span style="font-size:11px; color:var(--text-dim); line-height:32px;">不想挑？让系统从可用节点中随机换一个</span>
+        </div>
         <div id="node-search-row" style="margin-bottom:8px;">
           <input type="text" id="node-search" class="search-input" placeholder="搜索节点名称/地区…" style="width:100%;">
         </div>
-        <div id="node-list" style="max-height:340px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px;"></div>
+        <div id="node-list" style="max-height:320px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px;"></div>
         <div id="node-result" style="margin-top:10px; font-size:12px; line-height:1.6;"></div>
       </div>
       <div class="modal-footer">
@@ -740,6 +792,7 @@
   <!-- 全局悬浮提示（追加到 body，避免被设置面板滚动容器裁切） -->
   <div id="app-tooltip" class="app-tooltip hidden" role="tooltip"></div>
 
+  <script src="i18n.js" defer></script>
   <script src="index.js" defer></script>
 </body>
 </html>

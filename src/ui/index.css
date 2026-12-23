@@ -464,3 +464,67 @@ body[data-theme="dark"] .app-tooltip { background: #f3f4f6; color: #111827; }
   .settings-nav { width: 138px; }
   .logo-sub { display: none; }
 }
+
+/* ========== v2.6 主题三态图标（亮色太阳 / 暗色月亮 / 跟随系统显示器） ========== */
+#btn-theme .ic-theme { display: none; }
+body[data-theme="light"] #btn-theme .ic-sun { display: block; }
+body[data-theme="dark"] #btn-theme .ic-moon { display: block; }
+body[data-theme="auto"] #btn-theme .ic-monitor { display: block; }
+
+/* ========== v2.6 响应式：窗口化自适应（各板块随窗口大小自动调整） ========== */
+.logo { overflow: hidden; }
+.logo-title { white-space: nowrap; }
+#view-list, #view-detail { width: 100%; }
+.profile-grid { grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); }
+.profile-card { min-width: 0; }
+.pc-actions { flex-wrap: wrap; }
+.pc-btn { min-width: 64px; flex: 1 1 auto; }
+.detail-header { row-gap: 8px; }
+.detail-header h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.primary-launch { background: linear-gradient(180deg, var(--accent), var(--accent-hover)); color: #fff; border-color: transparent; }
+.primary-launch:hover { color: #fff; filter: brightness(1.06); }
+.modal-content { width: min(92vw, 820px); max-width: min(92vw, 820px); max-height: 90vh; }
+#settings-modal .modal-content { width: min(920px, 96vw); height: min(680px, 90vh); }
+.settings-panel { overflow-y: auto; }
+.setting-row { flex-wrap: wrap; }
+.setting-row select.set-input { max-width: 100%; }
+.chrome-info-row { flex-wrap: wrap; }
+.chrome-label { flex: 0 0 auto; width: 110px; }
+
+@media (max-width: 980px) {
+  #content { padding: 16px 14px 24px; }
+  .logo-sub { display: none; }
+  .version-badge { padding: 0 8px; }
+}
+@media (max-width: 780px) {
+  #titlebar { padding: 0 8px; }
+  .logo-text { max-width: 130px; }
+  .toolbar-actions { width: 100%; }
+  .search-input { width: 170px; flex: 1 1 140px; }
+  .fp-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); padding: 14px; }
+  .proxy-panel-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .settings-layout { flex-direction: column; }
+  .settings-nav { width: 100%; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: none; border-bottom: 1px solid var(--border); padding: 8px; gap: 4px; }
+  .settings-tab { padding: 8px 12px; white-space: nowrap; }
+  .settings-tab.active::before { display: none; }
+  .settings-panel { padding: 14px 16px 20px; }
+  .pool-list { max-height: none; }
+  .pool-item { grid-template-columns: 1fr; }
+  .pool-item-actions { justify-content: flex-end; }
+}
+@media (max-width: 620px) {
+  #titlebar { height: 44px; }
+  #content { height: calc(100vh - 44px); padding: 12px 10px 20px; }
+  .logo-icon { width: 20px; height: 20px; }
+  .logo-title { font-size: 13px; }
+  .win-btn { width: 30px; }
+  #btn-version { display: none; }
+  .toolbar h2 { font-size: 16px; }
+  .detail-header h3 { font-size: 17px; flex-basis: 100%; }
+  .modal { padding: 10px; }
+  .modal-content { width: calc(100vw - 20px); max-width: calc(100vw - 20px); max-height: 94vh; }
+  .modal-header, .modal-body, .modal-footer { padding-left: 14px; padding-right: 14px; }
+  .setting-row { align-items: flex-start; }
+  .setting-row .set-input { width: 100%; min-width: 0; }
+  .chrome-label { width: 92px; }
+}
