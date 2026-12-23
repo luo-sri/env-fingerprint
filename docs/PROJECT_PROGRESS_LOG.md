@@ -874,3 +874,11 @@ Electron E2E（隔离数据目录）                     17/17 PASS（连续多�
 - 分发或发 Release 时切勿把中文名 exe 直接作为附件名上传（会被 GitHub 清洗且 updater 找不到 `Setup`）。
 - 未购商业代码签名证书前，浏览器直接下载的 exe 仍可能出现 SmartScreen 蓝色信誉提示；UAC 提权已消除。向用户说明「更多信息 → 仍要运行」与 SHA-256 核对即可。
 - 本机测试沙箱黑名单禁止运行 `reg.exe`，属沙箱安全策略，应用自身有 `try/catch` 不影响真实系统运行；不要绕过沙箱重试 `reg.exe`。
+
+### 发布完成记录（2026-12-23 22:23）
+- GitHub `main` 已推送：`1ca2f3b`（v2.6.0 功能与文档，rebase 到远端 API 提交之后保持线性）与 `c7315a6`（历史文档/测试夹具个人路径清理）；tag `v2.6.0` 指向 `1ca2f3b`。
+- GitHub 仓库 `description`、`homepage`、`topics`（13 个相关主题）已更新；slug 保持 `env-fingerprint` 以保护自动更新。
+- GitHub Release 已发布：`https://github.com/luo-sri/env-fingerprint/releases/tag/v2.6.0`（Release id `494705671`，非 draft）。
+  - 附件 `browser-env-fingerprint-Setup-2.6.0.exe`（`124,952,644` B，`state=uploaded`，SHA-256 `4f284ce9...398c6b`）
+  - 附件 `browser-env-fingerprint-Portable-2.6.0.exe`（`114,088,886` B，`state=uploaded`，SHA-256 `31de394c...b214a146`）
+- 线上应用内更新链路实测：`updater.pickInstallerAsset` 命中 Setup 附件；`installerDownloadUrl` 直连 HTTP 200（`content-length: 124952644`）。
