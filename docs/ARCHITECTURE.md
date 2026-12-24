@@ -33,12 +33,12 @@
       └──────────────────┘             └────────────────────┘
 ```
 
-### 为什么是「真实 Chrome + CDP」，不是自研浏览器壳？
+### 为什么是「原生 Chrome 独立进程 + CDP」？
 
-v1 曾用 Electron 自研浏览器壳（`WebContentsView` + 自绘标签页），结果用户反馈书签、扩展、密码、下载管理都和 Chrome 对不上——因为 Electron 不是完整的 Chrome。
-现在改为**驱动本机正式版 Chrome**：所有 Chrome 原生能力（书签/扩展/密码/同步/自动更新）都是真的，我们只通过启动参数 + CDP 在上面加「环境隔离」和「指纹伪装」。
+自 v2.7.0 起，每个环境启动**原生 Google Chrome 独立进程**，不再使用内置 Electron `WebContentsView` 自绘壳（该自绘壳曾在 v2.5.1～v2.6.x 短暂使用）。
+原生方案保证每个环境拥有独立的 `--user-data-dir` 数据目录与独立代理出口，同时完整保留 Chrome 原生的书签、扩展生态、密码管理、下载管理与自动更新能力；本项目通过启动参数 + CDP 在其上叠加环境隔离与指纹伪装。
 
-代价：任务栏显示的是 Chrome 的图标和名字（要完全自定义只能自己编译 Chromium）。
+窗口体验方面：环境启动后任务栏显示应用图标，默认首页为 IP 与指纹检测页。
 
 ---
 
@@ -85,14 +85,14 @@ Chrome 的 `--proxy-server` **不支持** URL 内嵌账号密码（`http://user:
 | 模式 | 行为 |
 |---|---|
 | `none` | 直连（不配代理，用于纯指纹隔离场景） |
-| 订阅（有订阅 + `shouldUseCoreChannel`） | `channels.ensureChannel()`：分配端口 → 启动内核 → 选节点 → 热切换 → 出口 IP 取证（失败换 2 个节点） |
-| 明文代理（池 / 手动 / 指定） | `preparePlainProxy()`：候选**分组并行**做出口 IP 取证，第一个成功的写入环境 |
+| 订阅（有订阅 + `shouldUseCoreChannel`） | `channels.ensureChannel()`：分配端口 → 启动内核 → 选指定节点 → 出口 IP 取证（失败返回候选供用户确认，不静默换节点） |
+| 明文代理（池 / 手动 / 指定） | `preparePlainProxy()`：自动模式对候选分组并行取证；手动/指定模式只测试指定代理，失败返回 `needFallback` 与候选列表交用户确认 |
 
-`preparePlainProxy` 的候选顺序：手动/指定的代理优先 → 池内代理（按 `_testResult`/`_egressOk` 排序）→ 若指定代理失效则救援换池内其它代理，并**解除 pin**（否则下次又撞死代理）。
+`preparePlainProxy` 的候选顺序：手动/指定的代理优先；指定模式（`fixed` / `pinned`）只测试指定代理，绝不自动替换为池内其他代理，也不修改用户的 `pool`/`mode`/`pinned` 选择。`channel` 记录实际生效通道，是 `--proxy-server` 的唯一事实来源。
 
-### 步骤 2：启动 Chrome
+### 步骤 2：启动原生 Chrome 并设置任务栏图标
 
-`chrome-launcher.launch()` 拼装参数：
+`ChromeLauncher.launch()` 拼装参数（默认先打开 `about:blank`，待 CDP 注入就绪后再导航到检测页）：
 
 ```
 --user-data-dir=<dataDir>/chrome-profiles/<id>   独立数据目录（Cookie/扩展/书签隔离）
@@ -105,13 +105,18 @@ Chrome 的 `--proxy-server` **不支持** URL 内嵌账号密码（`http://user:
 ```
 
 > 注意：**不能**加 `<-loopback>`，否则本地回环也会塞进代理，检测页和内核 API 会打不开。
+> `ChromeIconManager` 通过后台 PowerShell 看护脚本向匹配本环境 `--user-data-dir` 的 `Chrome_WidgetWin_*` 窗口发送 `WM_SETICON`，使任务栏显示应用图标；不修改注册表或系统 Chrome 图标。
 
-### 步骤 3：CDP 注入指纹
+### 步骤 3：CDP autoAttach 注入指纹
 
-```js
-await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: fpScript });
-await cdp.send('Page.reload');   // ← 关键：只对后续导航生效，已加载的页面必须刷新
-```
+`CdpClient.connect()` 在 browser-level WebSocket 上启用 `Target.setAutoAttach({ autoAttach: true, waitForDebuggerOnStart: true, flatten: true })`，对每个新附着的页面会话（通过顶层 `sessionId` 发送命令）执行：
+
+1. `Page.enable` / `Network.enable`；
+2. `Network.setUserAgentOverride`（含完整 `userAgentMetadata` 与不带 `;q=` 的 `acceptLanguage`）；
+3. `Page.addScriptToEvaluateOnNewDocument` 注册 `buildInjectionScript(fp)`；
+4. `Runtime.runIfWaitingForDebugger` 放行，并保持会话连接不关闭（关闭会导致脚本注册失效）。
+
+随后 `ensurePanelPage()` 将初始 `about:blank` 标签导航到 `http://127.0.0.1:<panelPort>/panel?...`（IP 环境检测页）。因为导航发生在脚本注册之后，首个检测页文档在页面脚本执行前就已注入指纹，无需再 `Page.reload`。带账号密码的代理仅在对应会话上开启 `Fetch` 域处理认证（无认证代理绝不开启 `Fetch`）。
 
 指纹脚本来自 `src/shared/fp-script.js`，覆盖：
 
@@ -189,7 +194,7 @@ TCP 连接代理
 原因：降级/重选代理后要按用户原始配置重新生成指纹；如果覆盖了 options，环境会永久显示上一个代理的语言/时区，与用户配置不一致。
 
 - 时区：跟随代理地区（保证「IP 在洛杉矶、时区却在上海」这种矛盾不存在）；
-- 语言：固定 `zh-CN`（产品要求，不跟随代理）。
+- 语言：默认跟随界面语言设置（v2.6.0 起支持中英文界面切换），并按地区模板生成一致的 `Accept-Language`。
 
 ---
 

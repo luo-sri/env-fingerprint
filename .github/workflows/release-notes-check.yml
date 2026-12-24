@@ -1,0 +1,23 @@
+name: Release Notes Check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/RELEASE_NOTES_*.md'
+      - 'scripts/check-release-notes.js'
+      - '.github/release-template.md'
+  pull_request:
+    paths:
+      - 'docs/RELEASE_NOTES_*.md'
+      - 'scripts/check-release-notes.js'
+
+jobs:
+  check-release-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release notes format and privacy rules
+        run: node scripts/check-release-notes.js

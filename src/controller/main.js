@@ -8,8 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const { pathToFileURL } = require('url');
-const { buildProxyArg } = require('./chrome-launcher');
-const { EnvBrowserLauncher } = require('./env-browser-launcher');
+const { ChromeLauncher, findChrome, buildProxyArg } = require('./chrome-launcher');
 const { CdpClient } = require('./cdp-client');
 const { ProfileManager } = require('./profile-manager');
 const { Logger } = require('./logger');
@@ -21,13 +20,6 @@ const { LocalProxyRelay } = require('./proxy-relay');
 const { egressViaProxy, directEgressIp, localPublicIp } = require('./egress');
 const updater = require('./updater');
 const faviconCache = require('./favicon-cache');
-
-// 独立环境浏览器模式：同一个可执行文件被控制器以 `--env-browser` 启动时，
-// 直接运行环境浏览器进程（每环境一个独立进程 + 独立数据目录 + 应用图标）。
-const IS_ENV_BROWSER = process.argv.includes('--env-browser');
-if (IS_ENV_BROWSER) {
-  require('../browser/env-browser').start();
-}
 
 // 环境检测面板（由本地 HTTP 服务提供，避免 file:// 下 fetch 受限，且能携带校验参数）
 const FP_PANEL_FILE = path.join(__dirname, '..', 'ui', 'fp-panel.html');
@@ -44,10 +36,10 @@ function shouldDisableGpu() {
     return !!(raw && raw.disableGpu === true);
   } catch (e) { return false; }
 }
-if (!IS_ENV_BROWSER && shouldDisableGpu()) app.disableHardwareAcceleration();
+if (shouldDisableGpu()) app.disableHardwareAcceleration();
 
-// 设置 Windows 应用 ID，确保任务栏图标正确显示（否则 frame:false 窗口显示 Electron 默认图标）
-if (!IS_ENV_BROWSER) app.setAppUserModelId('com.mirage.browser');
+// 设置 Windows 应用 ID，确保主控制器任务栏图标正确显示
+app.setAppUserModelId('com.mirage.browser');
 
 // ---- 代理地区 → 时区 + 语言 映射（确保 IP 地理位置与浏览器指纹一致）----
 const REGION_FP_MAP = {
@@ -430,7 +422,7 @@ function getFpPanelUrl(profile, extra) {
  * 统一的浏览器启动参数：默认打开环境检测页。所有启动点必须走这里。
  */
 function browserLaunchOpts(profile, extra) {
-  return Object.assign({ url: getFpPanelUrl(profile) }, extra || {});
+  return Object.assign({ url: getFpPanelUrl(profile), initialBlank: true }, extra || {});
 }
 
 /** 本机真实公网 IP（与通道管理器共享 10 分钟缓存 + 并发去重）—— 用于识别"出口 IP 仍是本机 IP"的泄漏场景 */
@@ -460,6 +452,8 @@ async function restartChrome(profile) {
   await sleep(450);
   const result = await launcher.launch(profile, browserLaunchOpts(profile));
   await cdp.connect(result.port, profile);
+  // autoAttach 注入就绪后再打开 IP 检测页（避免首个文档裸奔）
+  await cdp.ensurePanelPage(result.port, getFpPanelUrl(profile)).catch(() => {});
   await sleep(30);
   const [ipRaw, verify] = await Promise.all([
     cdp.getEgressIpFast(result.port, 6000).catch(() => ''),
@@ -475,7 +469,7 @@ async function restartChrome(profile) {
     profiles._save();
   }
   // 若走了整页导航兜底，再回到检测页（本地页面，加载很快）
-  if (!ipRaw) await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
+  if (!ipRaw) await cdp.ensurePanelPage(result.port, getFpPanelUrl(profile)).catch(() => {});
   return { restarted: true, port: result.port, egressIp: ip, fingerprintVerified: verify ? verify.matched : null };
 }
 
@@ -866,14 +860,19 @@ async function initComponents() {
     }
     fs.writeFileSync(metaFile, JSON.stringify({ lastVersion: curVer, updatedAt: new Date().toISOString() }), 'utf8');
   } catch (e) { logger.warn('版本升级备份失败（不影响数据）', { err: String(e) }); }
-  const chromeVersion = process.versions.chrome || '120.0.0.0';
-  // v2.5.1：不再启动系统 Chrome —— 每个环境启动本应用自己的独立环境浏览器进程
-  launcher = new EnvBrowserLauncher(logger, dataDir);
-  // 加载用户自定义代理验证目标（默认 example.com，可切换 chatgpt.com 严格模式）
+  // 加载用户自定义设置（含自定义 Chrome 路径与代理验证目标）
   const s = new Store(dataDir).read('settings', {});
   if (s.netTestHost && /^[a-zA-Z0-9.-]+$/.test(s.netTestHost)) {
     NET_TEST_HOST = s.netTestHost;
   }
+  // 原生 Google Chrome 启动器（未安装 Chrome 时不崩溃，由 chrome:check 返回 available:false 引导用户）
+  launcher = new ChromeLauncher(logger, dataDir, {
+    chromePath: (s.chromePath && fs.existsSync(s.chromePath)) ? s.chromePath : undefined,
+    iconPath: path.join(__dirname, '..', '..', 'app-icon.ico')
+  });
+  const realChromeVersion = launcher.isAvailable() ? launcher.getVersion() : '';
+  const chromeVersion = realChromeVersion || process.versions.chrome || '120.0.0.0';
+  logger.info('原生 Chrome 环境初始化', { chromePath: launcher.chromePath, realChromeVersion: chromeVersion, available: launcher.isAvailable() });
   cdp = new CdpClient(logger);
   profiles = new ProfileManager(dataDir, logger, chromeVersion);
   // v2.4.5：settingsStore 用 SecretStore —— 订阅链接里的 token、手动代理密码落盘加密
@@ -885,8 +884,9 @@ async function initComponents() {
   await startPanelServer();
   logger.info('环境检测面板服务已启动', { port: panelPort });
 
-  // Chrome 退出时通知 UI 更新状态
+  // Chrome 退出时断开对应 CDP 连接并通知 UI 更新状态
   launcher.onExit = (profileId) => {
+    try { if (cdp) cdp.disconnect(profileId); } catch (e) {}
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('chrome:exited', profileId);
     }
@@ -2058,7 +2058,7 @@ function setupIpc() {
         const launch = await launcher.launch(profile, browserLaunchOpts(profile));
         await cdp.connect(launch.port, profile);
         browserIp = await cdp.getEgressIp(launch.port, 18000).catch(() => '');
-        await cdp.navigateTo(launch.port, getFpPanelUrl(profile)).catch(() => {});
+        await cdp.ensurePanelPage(launch.port, getFpPanelUrl(profile)).catch(() => {});
         restarted = true;
         if (!browserIp || browserIp === await getLocalPublicIp()) {
           return { ok: false, error: '换代理后浏览器仍无法通过代理访问外网（出口 IP 校验失败），已保持运行但请更换代理', restarted: true, profile: profiles._public(profile) };
@@ -2082,7 +2082,12 @@ function setupIpc() {
       const profile = profiles.get(profileId);
       if (!profile) return { ok: false, error: '身份不存在' };
       const existing = launcher.get(profileId);
-      if (existing) return { ok: true, alreadyRunning: true, port: existing.port, activeProxy: getActiveProxy(profile) };
+      if (existing) {
+        // 已在运行：只把已有原生 Chrome 窗口聚焦到前台，不打断用户当前浏览
+        try { launcher.focusWindow(profileId); } catch (e) {}
+        try { cdp.bringToFront(existing.port).catch(() => {}); } catch (e) {}
+        return { ok: true, alreadyRunning: true, port: existing.port, activeProxy: getActiveProxy(profile) };
+      }
 
       // 本机 IP 查询与代理准备并行（共享缓存 + 并发去重）
       const localIpPromise = getLocalPublicIp().catch(() => '');
@@ -2106,14 +2111,15 @@ function setupIpc() {
         return { ok: false, error: '代理配置缺失：无法生成浏览器代理参数，已拒绝以直连方式启动（避免真实 IP 泄漏）。请重新选择代理或节点。' };
       }
 
-      // ---------- 2. 启动浏览器（检测页在指纹注入前只显示占位，不加载外部资源 → reload 注入极快）----------
-      const launchOpts = Object.assign({}, opts || {});
-      launchOpts.url = (opts && opts.url) ? opts.url : getFpPanelUrl(profile);
+      // ---------- 2. 启动原生 Chrome（先 about:blank → CDP autoAttach 注入就绪 → 再导航到检测页）----------
+      const targetPanelUrl = (opts && opts.url) ? opts.url : getFpPanelUrl(profile);
+      const launchOpts = Object.assign({}, opts || {}, { initialBlank: true });
 
       const tLaunch = Date.now();
       const result = await launcher.launch(profile, launchOpts);
       const tCdp = Date.now();
       await cdp.connect(result.port, profile);
+      await cdp.ensurePanelPage(result.port, targetPanelUrl).catch(() => {});
       const tConn = Date.now();
       profile.lastUsedAt = new Date().toISOString();
       profiles._save();
@@ -2198,9 +2204,9 @@ function setupIpc() {
             : '⚠️ 当前代理可能只能访问普通网站、无法访问 Google/ChatGPT（免费代理普遍如此），请导入订阅节点');
       }
 
-      // ---------- 5. 检测页：快速取证未离开页面 → 无需重新导航；只有走过兜底导航、或代理期望 IP 变化才刷新 ----------
+      // ---------- 5. 检测页：若走过兜底整页导航或出口 IP 变化 → 确保回到目标检测页 ----------
       if (navigatedAway || (prepared.expectProxy && browserIp && browserIp !== oldExpect)) {
-        await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
+        await cdp.ensurePanelPage(result.port, targetPanelUrl).catch(() => {});
       }
 
       logger.info('环境启动完成', {
@@ -2280,9 +2286,11 @@ function setupIpc() {
         return { ok: false, error: prepared.error, needSubscription: !!prepared.needSubscription };
       }
       profiles._save();
-      const result = await launcher.launch(tempProfile, { incognito: true, ephemeral: true, url: getFpPanelUrl(tempProfile) });
+      const result = await launcher.launch(tempProfile, { incognito: true, ephemeral: true, initialBlank: true });
       await cdp.connect(result.port, tempProfile);
+      await cdp.ensurePanelPage(result.port, getFpPanelUrl(tempProfile)).catch(() => {});
       const browserIp = await cdp.getEgressIp(result.port, 15000).catch(() => '');
+      await cdp.ensurePanelPage(result.port, getFpPanelUrl(tempProfile)).catch(() => {});
       if (prepared.expectProxy) {
         const localIp = await getLocalPublicIp();
         if (!browserIp || (localIp && browserIp === localIp)) {
@@ -2342,10 +2350,11 @@ function setupIpc() {
 
       const inst = launcher.get(profileId);
       if (inst) {
-        // 热切换：不关 Chrome，重新连接 CDP 注入新指纹（connect 会 reload 当前检测页）
+        // 热切换：不关 Chrome，重新连接 CDP 注入新指纹（forceReload 强制重载使新指纹覆盖旧 window 标记）
         cdp.disconnect(profileId);
         await sleep(60);
-        await cdp.connect(inst.port, profile);
+        await cdp.connect(inst.port, profile, { forceReload: true });
+        await cdp.ensurePanelPage(inst.port, getFpPanelUrl(profile)).catch(() => {});
         const verify = await cdp.verifyFingerprint(inst.port, profile, { skipWait: true }).catch(() => null);
         return {
           ok: true, profile: profiles._public(profile), hotSwap: true,
@@ -2359,6 +2368,7 @@ function setupIpc() {
       const launchOpts = browserLaunchOpts(profile);
       const result = await launcher.launch(profile, launchOpts);
       await cdp.connect(result.port, profile);
+      await cdp.ensurePanelPage(result.port, getFpPanelUrl(profile)).catch(() => {});
       await sleep(30);
       const [verify, ipFast] = await Promise.all([
         cdp.verifyFingerprint(result.port, profile, { skipWait: true }).catch(() => null),
@@ -2369,7 +2379,7 @@ function setupIpc() {
         profile.proxy.channel.egressIp = ip;
         profiles._save();
       }
-      if (!ipFast) await cdp.navigateTo(result.port, getFpPanelUrl(profile)).catch(() => {});
+      if (!ipFast) await cdp.ensurePanelPage(result.port, getFpPanelUrl(profile)).catch(() => {});
       return {
         ok: true, profile: profiles._public(profile), hotSwap: false,
         fingerprintVerified: verify ? verify.matched : false, verifyDetails: verify,
@@ -2570,24 +2580,64 @@ function setupIpc() {
   });
   ipcMain.handle('window:isMaximized', () => !!(mainWindow && mainWindow.isMaximized()));
 
-  // 环境浏览器内核检测（v2.5.1：不再依赖系统 Chrome，每个环境启动本应用内置的独立环境浏览器）
+  // 原生 Google Chrome 检测
   ipcMain.handle('chrome:check', () => ({
-    available: true,
-    builtin: true,
-    path: '内置环境浏览器（Chromium ' + (process.versions.chrome || '') + '）',
-    version: process.versions.chrome,
+    available: !!(launcher && launcher.isAvailable()),
+    builtin: false,
+    path: launcher && launcher.chromePath ? launcher.chromePath : '',
+    version: launcher && launcher.isAvailable() ? launcher.getVersion() : '',
     electron: process.versions.electron
   }));
 
-  // 重新检测（保留通道兼容旧 UI；内置内核恒可用）
-  ipcMain.handle('chrome:redetect', () => ({ ok: true, builtin: true, path: '内置环境浏览器（Chromium ' + (process.versions.chrome || '') + '）' }));
+  // 重新检测本机 Google Chrome（settings 中有有效自定义路径时优先使用）
+  ipcMain.handle('chrome:redetect', () => {
+    try {
+      const saved = settingsStore ? (settingsStore.read('settings', {}).chromePath || '') : '';
+      const p = (saved && fs.existsSync(saved)) ? saved : findChrome();
+      launcher.chromePath = p || null;
+      launcher.clearVersionCache();
+      const available = launcher.isAvailable();
+      const version = available ? launcher.getVersion() : '';
+      if (available && version) profiles.chromeVersion = version;
+      return {
+        ok: available,
+        builtin: false,
+        path: launcher.chromePath || '',
+        version,
+        error: available ? undefined : '未检测到 Google Chrome，请先安装或通过「选择路径」手动指定 chrome.exe'
+      };
+    } catch (err) {
+      return { ok: false, builtin: false, path: '', version: '', error: String(err.message || err) };
+    }
+  });
 
-  // 手动选择路径（已不需要：环境浏览器为内置内核）
-  ipcMain.handle('chrome:selectPath', async () => ({ ok: false, builtin: true, error: '环境浏览器为内置内核，无需选择路径' }));
+  // 手动选择 chrome.exe 路径（保存到 settings.chromePath，保留其他设置字段）
+  ipcMain.handle('chrome:selectPath', async () => {
+    try {
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '选择 Google Chrome 可执行文件（chrome.exe）',
+        properties: ['openFile'],
+        filters: [{ name: 'Chrome 可执行文件', extensions: ['exe'] }]
+      });
+      if (r.canceled || !r.filePaths || !r.filePaths.length) return { ok: false, cancelled: true };
+      const p = r.filePaths[0];
+      if (!p || !fs.existsSync(p)) return { ok: false, error: '所选 chrome.exe 文件不存在' };
+      launcher.setChromePath(p);
+      const version = launcher.getVersion();
+      const store = settingsStore || new Store(dataDir);
+      const s = store.read('settings', {}) || {};
+      s.chromePath = p;
+      store.write('settings', s);
+      if (version) profiles.chromeVersion = version;
+      return { ok: true, path: p, version };
+    } catch (err) {
+      return { ok: false, error: String(err && err.message || err) };
+    }
+  });
 
-  // 旧"打开 Chrome 下载页"入口：改为打开项目仓库
+  // 打开 Google Chrome 官方下载页
   ipcMain.handle('chrome:openDownload', () => {
-    shell.openExternal('https://github.com/luo-sri/env-fingerprint');
+    shell.openExternal('https://www.google.com/chrome/');
     return { ok: true };
   });
 
@@ -3559,7 +3609,6 @@ function setupIpc() {
   }
 }
 
-if (!IS_ENV_BROWSER) {
 app.whenReady().then(async () => {
   try {
     await initComponents();
@@ -3608,7 +3657,6 @@ app.on('before-quit', () => {
   }
   if (proxyCore) { proxyCore.stop().catch(() => {}); }
 });
-}
 
 /**
  * 默认代理池模板 — 真实可用代理 IP（已批量测试验证）

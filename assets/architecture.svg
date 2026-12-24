@@ -9,8 +9,8 @@
   </defs>
   <rect width="920" height="560" fill="#f8fafc"/>
 
-  <text x="30" y="38" font-size="20" font-weight="700" fill="#0f172a">浏览器环境指纹插件 · 整体架构</text>
-  <text x="30" y="60" font-size="12" fill="#64748b">Electron 控制器驱动真实 Chrome；内置 mihomo 内核为每个环境提供独立代理入口</text>
+  <text x="30" y="38" font-size="20" font-weight="700" fill="#0f172a">指纹环境浏览器 · 整体架构</text>
+  <text x="30" y="60" font-size="12" fill="#64748b">控制器驱动原生 Google Chrome 独立实例；内置 mihomo 内核为每个环境提供独立代理入口</text>
 
   <!-- 渲染层 -->
   <rect x="30" y="82" width="860" height="112" rx="10" fill="#ffffff" stroke="#e2e8f0"/>

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 const fc = require(path.join(__dirname, '../../src/controller/favicon-cache.js'));
-const { buildProxyServer } = require(path.join(__dirname, '../../src/controller/env-browser-launcher.js'));
+const { buildProxyServer } = require(path.join(__dirname, '../../src/controller/chrome-launcher.js'));
 
 test('sniffImage 按魔数识别官方图标格式并拒绝 HTML 错误页', () => {
   assert.strictEqual(fc.sniffImage(Buffer.from([0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0])), 'image/x-icon');

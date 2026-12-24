@@ -1,5 +1,33 @@
 # PROJECT_CHANGELOG — 变更日志
 
+## v2.7.0（2026-12-24 环境浏览器回归原生 Google Chrome 独立实例、任务栏应用图标、IP 检测首页与发布文案规范化）
+
+> 用户向版本说明见 [RELEASE_NOTES_2.7.0.md](RELEASE_NOTES_2.7.0.md)（遵循 `.github/release-template.md` 与 `scripts/check-release-notes.js` 规范）。
+
+### 1. 原生 Chrome 启动器与任务栏图标
+- 移除 Electron 自绘环境浏览器外壳（删除 `src/browser/` 下 `env-browser*`、`env-newtab.html`、`fp-preload.js` 及 `src/controller/env-browser-launcher.js`）；`main.js` 不再处理 `--env-browser` 模式，重新使用 `ChromeLauncher`。
+- `src/controller/chrome-launcher.js`：通过 PowerShell 查询注册表 App Paths 与默认路径定位 `chrome.exe`（不依赖沙箱黑名单中的 `reg.exe`）；`readChromeVersion` 读取 `VersionInfo.ProductVersion`（避免安装目录残留旧版本目录导致误判）；支持 `setChromePath` 自定义路径、`clearVersionCache`、public `killStale`、`focusWindow`。
+  - 数据目录固定为 `chrome-profiles/<环境ID>`；启动前精确清理同 `--user-data-dir` 残留进程（`killProcessesForUserDataDir` 只匹配精确的 `--user-data-dir=` 参数 token，绝不按镜像名批量结束 Chrome）；关闭时 `taskkill /PID /T /F` 进程树 + 兜底目录清理；`child.on('exit')` 幂等校验 `instances.get(id) === instance`。
+  - 代理启用但 `buildProxyArg` 为空时抛错拒绝直连启动；默认参数保留原生沙箱与扩展机制，WebRTC/DNS 预取/QUIC 防泄漏与 `--proxy-bypass-list=127.0.0.1;localhost`。
+- 新增 `src/controller/chrome-icon.js`（`ChromeIconManager`）：在 `dataDir/runtime/` 生成纯 ASCII PowerShell 脚本并复制 `app-icon.ico`（脱离 `app.asar` 供外部 `LoadImage` 使用）；通过原子写 `chrome-icon-targets.json` 传递 `targets` 与心跳；后台 watcher 每 1.5 秒对匹配窗口发送 `WM_SETICON`（ICON_BIG 32×32 / ICON_SMALL 16×16）与 `WM_GETICON` 比对恢复，心跳超过 20 秒或控制器退出自动结束；提供窗口 `focus`。
+- **零任务栏图标闪现（v2.7.0 补充强化）**：新增 `src/shared/hidden-launch-cs.js`（C# `CreateProcessW` + `STARTF_USESHOWWINDOW` + `wShowWindow=0` 使 Chrome 首主窗口隐藏创建 → 先 `WM_SETICON` 写入应用图标 → 再 `ShowWindow(SW_SHOWNORMAL)` 显示并置前；只匹配 `Chrome_WidgetWin_1` 且带 `WS_THICKFRAME` 的主窗口；`WaitForSingleObject` 等浏览器主进程句柄退出后启动器才退出，使 Node 侧 `child` 的 `exit` 事件与真实 Chrome 生命周期一致）。`ChromeIconManager.ensureLauncherHelper` 在 `dataDir/runtime/` 用系统自带 `Add-Type` 编译缓存（按源码 SHA-256 哈希失效；先编译临时 exe 再 Move 避免覆盖运行中 exe）；`launch()` 在拉起 Chrome 前先 `addTarget` 预注册后台图标看护，若隐藏启动器编译或拉起失败自动回退直接 `spawn(chrome.exe)` 保底。
+
+### 2. CDP autoAttach 注入与 IP 检测首页
+- `src/controller/cdp-client.js`：改为 browser-level WS `Target.setAutoAttach({autoAttach:true, waitForDebuggerOnStart:true, flatten:true})` + 顶层 `sessionId` 命令（`Page.enable`/`Network.enable`/`Network.setUserAgentOverride`/`Page.addScriptToEvaluateOnNewDocument`），保持会话常驻直至 `Runtime.runIfWaitingForDebugger` 后也不 detach；非注入目标放行并 detach；代理带 `username` 时才在该 session 开启 `Fetch` 域认证应答。
+- 新增 `ensurePanelPage(port, url)`、`bringToFront(port)`、`_stateForPort`/`preferredTargetId`（确保校验与取证落在当前检测页而非其他标签）；`chrome:launch`/`restartChrome`/`chrome:switchEnv`/`chrome:incognito` 统一在 `cdp.connect` 后调用 `ensurePanelPage` 打开 IP 检测页。
+- `main.js`：`chrome:check`/`chrome:redetect` 返回真实 Chrome 路径与版本；`chrome:selectPath` 弹窗选择并保存 `settings.chromePath`；`chrome:openDownload` 打开 Chrome 官方下载页；`launcher.onExit` 同步断开对应 CDP 连接；`ProfileManager` 的 `chromeVersion` 使用真实 Chrome 版本。
+
+### 3. 内容清理与发布规范
+- `src/ui/fp-panel.html`：快捷导航 `QUICK_NAV` 保留作者自定义的两个入口不变；下方原「海外站点连通性」板块更名为「连通性测试」，新增 Bing、Cloudflare、Microsoft 三个 `ref: true` 基础连通性参考站点（`siteBaseTitle` 文案同步说明不计入海外全通判定），SITES 共 14 个站点。
+- 重写 `README.md`（去除用户反馈条数复盘、根因口语化叙述与自绘壳描述，统一为产品能力与使用说明）；重写 `docs/RELEASE_NOTES_2.4.5.md`～`2.6.0.md` 并通过远端 GitHub Releases 同步更新（标题统一 `vX.Y.Z`，正文采用「新增功能 / 优化与改善 / 已知问题修复 / 下载与安装」），回读核对远端 body 与本地一致、SHA-256 真实准确。
+- 更新 GitHub 仓库 About 描述与 `chrome` topic；新增 `.github/release-template.md`、`scripts/check-release-notes.js`（零依赖禁用词/隐私红线检查，npm 脚本 `npm run check:release-notes`）与 `.github/workflows/release-notes-check.yml`（CI 自动执行文案检查）；`docs/RELEASE.md` 新增 §1.7 Release 说明规范。
+- 重新生成 `assets/screenshots/01`～`05` 共 5 张预览图：全部使用隔离临时 `MIRAGE_DATA_DIR` + 中性合成演示数据 + 持续 DOM 脱敏，版本角标为 `v2.7.0`；`05-detection.png` 直接通过目标 Chrome `Page.captureScreenshot` 捕获标签页像素（避免桌面其他窗口串入）。
+
+### 4. 测试与验证
+- 单测更新：`tests/unit/v26.test.js` 替换 2 项自绘壳测试为原生 Chrome 架构断言；`tests/unit/favicon.test.js` 改用 `chrome-launcher.js` 的 `buildProxyServer`；新增 `tests/unit/native-chrome.test.js` 并加入 `npm test`（合计 **115/115 通过**）；`npm run check:release-notes` 6/6 通过。
+- 组件级真实 Chrome E2E（`tests/integration/test-native-chrome-e2e.js`，npm 脚本 `test:chrome-e2e`）：17 项断言全部通过（双 Chrome 159 进程隔离、原生设置页、双代理出口隔离与绕过、内联脚本执行瞬间即读到伪装值 `sawAtScript=true`、全维度指纹校验、新标签无 reload 注入、Cookie/Storage 隔离、任务栏图标像素匹配与 favicon 更新后保持、关 A 不影响 B、测试进程与 watcher 清零）。
+- 整机 IPC 级真实 Electron + Chrome E2E（新增 `tests/integration/test-main-ipc-e2e.js`，npm 脚本 `test:ipc-e2e`）：14 项检查全部通过（真实 `chrome:launch` IPC 启动原生 Chrome 并打开 `fp-panel` 检测首页、指纹校验 `matched:true`、重复启动 `alreadyRunning` 不重复起进程、必失败手动代理拒绝启动且不直连降级、`chrome:close` 后 Chrome 进程数为 0）。
+
 ## v2.6.0（2026-12-23 二十项用户反馈专项修复：免 UAC 与卸载数据保护 / 订阅内核与 45 节点全量入库 / 指定节点强制可用 / 换 IP 自选与机选 / 界面语言真实生效 / 关闭询问 / 一键修复 / 客服页 / 三态主题 / 提示版本记忆 / preload 主世界指纹注入 / 完整多标签·无痕·收藏栏 / 官方站点图标 / 宣传与截图更新）
 
 > 详细发布说明、20 项对照表与 SHA-256 见 [RELEASE_NOTES_2.6.0.md](RELEASE_NOTES_2.6.0.md)。
@@ -111,7 +139,7 @@
 - **修复**：面板服务新增 `/probe`（经环境代理端口 CONNECT+TLS+GET，任意 HTTP 状态即视为可达）与 `/egress`；检测页改为**服务端通道探测优先、浏览器 fetch 复核**，并发 6、超时 6s；出口 IP 多 CORS 服务竞速 + `/egress` 兜底；归属地多源降级。
 
 ### 5. 站点图标 + 两个快捷导航
-- 11 个站点与快捷导航全部加真实 favicon（`<img>` → Google s2 favicon → 字母徽标三级降级）；新增「超划算光语api大模型中转站」`https://api.gyapi.xyz`、「VPN机场2元包月100G」`https://xn--9kqz23b19z.com/#/register?code=rvXuDJ94`，独立快捷导航卡、不计入海外站点判定。
+- 11 个站点与快捷导航全部加真实 favicon（`<img>` → Google s2 favicon → 字母徽标三级降级）；新增通用开发参考快捷导航（开发文档与网络参考站点），独立快捷导航卡、不计入海外站点判定。
 
 ### 7. 应用响应速度优化
 - 默认开启硬件加速（旧版无条件禁用导致软件渲染卡顿）；GPU 连续崩溃 2 次自动记录 `disableGpu` 下次降级；

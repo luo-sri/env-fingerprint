@@ -481,7 +481,7 @@ button { font-family: inherit; }
 /* ==================== 站点列表 ==================== */
 .sites {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: 8px;
 }
 .site {
@@ -731,15 +731,15 @@ button { font-family: inherit; }
       <div class="card-body">
         <div id="quick-nav" class="quick-nav"></div>
       </div>
-      <div class="hint">纯快捷导航入口，不计入海外站点连通性判定</div>
+      <div class="hint">纯快捷导航入口，不计入连通性测试判定</div>
     </section>
 
-    <!-- ==================== 海外站点连通性 ==================== -->
+    <!-- ==================== 连通性测试 ==================== -->
     <section class="card wide" aria-labelledby="t-sites">
       <div class="card-head">
         <div class="card-icon ci-amber" aria-hidden="true">🚀</div>
         <div class="card-title">
-          <h2 id="t-sites">海外站点连通性 <span class="pill">实时测速</span></h2>
+          <h2 id="t-sites">连通性测试 <span class="pill">实时测速</span></h2>
           <p class="card-sub">逐站探测 · 失败自动重试 · 本地代理通道兜底</p>
         </div>
         <button id="btn-retest" class="btn" type="button" title="重新检测全部站点">
@@ -750,7 +750,7 @@ button { font-family: inherit; }
         <div id="net-verdict" class="verdict pending" role="status" aria-live="polite">正在检测站点连通性…</div>
         <div id="sites" class="sites"></div>
       </div>
-      <div class="hint">点「打开」直接在新标签页访问；灰色 = 不可达；标注「通道」= 浏览器探测失败、经本地代理通道 CONNECT 验证可达。通用网站为参照项、DeepSeek 为国内直连站点，均不计入海外全通判定。</div>
+      <div class="hint">点「打开」直接在新标签页访问；灰色 = 不可达；标注「通道」= 浏览器探测失败、经本地代理通道 CONNECT 验证可达。标注「参照」的站点为基础连通性参考，DeepSeek 为国内直连站点，均不计入海外全通判定。</div>
     </section>
 
     <!-- ==================== 网络可用性 ==================== -->
@@ -1377,13 +1377,16 @@ button { font-family: inherit; }
     }
   }
 
-  /* ==================== 海外站点连通性（实时测速） ==================== */
+  /* ==================== 连通性测试（实时测速） ==================== */
   var SITES = [
     { key: 'example',   name: '通用网站',    url: 'https://example.com',       ref: true,  badge: 'E', color: '#64748b' },
+    { key: 'bing',      name: 'Bing',        url: 'https://www.bing.com',      ref: true,  badge: 'b', color: '#008373' },
+    { key: 'cloudflare',name: 'Cloudflare',  url: 'https://www.cloudflare.com',ref: true,  badge: 'C', color: '#f38020' },
+    { key: 'microsoft', name: 'Microsoft',   url: 'https://www.microsoft.com', ref: true,  badge: 'M', color: '#0078d4' },
     { key: 'google',    name: 'Google',      url: 'https://www.google.com',    badge: 'G', color: '#4285f4' },
     { key: 'youtube',   name: 'YouTube',     url: 'https://www.youtube.com',   badge: 'Y', color: '#ef4444' },
     { key: 'chatgpt',   name: 'ChatGPT',     url: 'https://chatgpt.com',       badge: 'C', color: '#10a37f' },
-    // 国内可直连的 AI 站：只用于“快捷访问 + 可用性参考”，不计入“海外站点全通”判定
+    // 国内可直连的 AI 站：只用于“快捷访问 + 可用性参考”，不计入海外全通判定
     { key: 'deepseek',  name: 'DeepSeek',    url: 'https://chat.deepseek.com', domestic: true, badge: 'D', color: '#4d6bfe' },
     { key: 'x',         name: 'X (Twitter)', url: 'https://x.com',             badge: 'X', color: '#0f172a' },
     { key: 'instagram', name: 'Instagram',   url: 'https://www.instagram.com', badge: 'I', color: '#e1306c' },
@@ -1397,7 +1400,7 @@ button { font-family: inherit; }
   var siteListRendered = false;
 
   function siteBaseTitle(s) {
-    if (s.ref) return '参照站点：只用于判断基础网络是否可用，不计入海外站点全通判定';
+    if (s.ref) return '基础连通性参考站点：只用于判断基础网络是否可用，不计入海外站点全通判定';
     if (s.domestic) return '国内可直连站点：仅作参考，不计入海外站点全通判定';
     return '';
   }

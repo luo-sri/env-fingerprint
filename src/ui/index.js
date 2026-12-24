@@ -1064,7 +1064,7 @@ const guideSteps = [
   },
   {
     title: '🌐 启动环境',
-    text: '点击卡片上的「启动」按钮，启动该环境专属的独立环境浏览器（内置 Chromium 内核 + 应用图标），指纹自动注入并校验。',
+    text: '点击卡片上的「启动」按钮，启动该环境专属的原生 Google Chrome 实例（独立数据目录 + 应用图标），指纹自动注入并校验。',
     selector: '.profile-card .pc-btn[data-action="launch"]',
     onEnter: null, onExit: null
   },
@@ -2198,21 +2198,25 @@ function initSettings() {
     $('.settings-tab[data-tab="proxypool"]').click();
   });
 
-  // 环境浏览器内核信息（内置内核，无需选择/下载 Chrome）
+  // Google Chrome 内核检测 / 手动选择路径 / 重新检测 / 下载安装
   if ($('#btn-chrome-download')) $('#btn-chrome-download').addEventListener('click', () => api.invoke('chrome:openDownload'));
   if ($('#btn-chrome-select')) $('#btn-chrome-select').addEventListener('click', async () => {
     const r = await api.invoke('chrome:selectPath');
     if (r.ok) {
       toast('Chrome 路径已设置: ' + r.path, 'ok');
-      $('#chrome-warn').classList.add('hidden');
+      if ($('#chrome-path-text')) $('#chrome-path-text').textContent = r.path;
+      if (r.version && $('#chrome-version-text')) $('#chrome-version-text').textContent = r.version;
+      if ($('#chrome-status-text')) $('#chrome-status-text').textContent = '✓ 已就绪';
+      if ($('#chrome-warn')) $('#chrome-warn').classList.add('hidden');
       loadSettings();
+    } else if (!r.cancelled) {
+      toast(r.error || 'Chrome 路径设置失败', 'err');
     }
-    else { toast(r.error || '环境浏览器为内置内核，无需选择路径', 'ok'); }
   });
   if ($('#btn-chrome-redetect')) $('#btn-chrome-redetect').addEventListener('click', async () => {
     const r = await api.invoke('chrome:redetect');
-    if (r.ok) { toast('内置环境浏览器就绪', 'ok'); }
-    else { toast('环境浏览器检测失败', 'err'); }
+    if (r.ok) { toast('已检测到 Google Chrome：' + (r.version || ''), 'ok'); }
+    else { toast(r.error || '未检测到 Google Chrome，请安装或手动选择 chrome.exe', 'err'); }
     loadSettings();
   });
 

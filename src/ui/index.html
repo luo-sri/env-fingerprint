@@ -454,22 +454,27 @@
             <div class="tab-panel" data-panel="chrome">
               <div class="chrome-status">
                 <div class="chrome-info-row">
-                  <span class="chrome-label">内核状态：</span>
+                  <span class="chrome-label">浏览器状态：</span>
                   <span id="chrome-status-text" class="chrome-value">检测中...</span>
                 </div>
                 <div class="chrome-info-row">
-                  <span class="chrome-label">内核说明：</span>
+                  <span class="chrome-label">Chrome 路径：</span>
                   <span id="chrome-path-text" class="chrome-value">-</span>
                 </div>
                 <div class="chrome-info-row">
-                  <span class="chrome-label">Chromium 版本：</span>
+                  <span class="chrome-label">Chrome 版本：</span>
                   <span id="chrome-version-text" class="chrome-value">-</span>
                 </div>
               </div>
+              <div style="margin: 0 0 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <button id="btn-chrome-redetect" class="action-btn">重新检测 Chrome</button>
+                <button id="btn-chrome-select" class="action-btn">选择 Chrome 路径</button>
+                <button id="btn-chrome-download" class="action-btn">下载 Chrome</button>
+              </div>
               <div class="setting-desc" style="margin: 0 0 14px; line-height: 1.8;">
-                ✅ 每个环境启动的都是本应用内置的<b>独立环境浏览器进程</b>（Chromium 内核 + 应用图标），不再启动你电脑上的 Chrome。<br>
-                ✅ 一个环境对应一个独立浏览器进程与独立数据目录（Cookie / 缓存 / 标签页 / 书签 / 无痕数据 / 登录态互不共享）。<br>
-                ✅ 顶部支持多标签页、无痕标签、收藏栏（收藏当前页）；删除环境时会一并关闭其浏览器并删除数据目录。
+                ✅ 每个环境启动一个独立的 Google Chrome 实例（独立数据目录与独立代理），保留原生 Chrome 地址栏、标签页、菜单与扩展能力，任务栏图标自动定制为应用图标。<br>
+                ✅ 一个环境对应一个独立 Chrome 进程与独立数据目录（Cookie / 缓存 / 标签页 / 书签 / 登录态互不共享），且拥有独立出口 IP。<br>
+                ✅ 使用原生 Chrome 的多标签页、无痕窗口、书签收藏等功能；删除环境时会一并关闭其浏览器并删除数据目录。
               </div>
               <div class="setting-row" style="margin-top: 8px;">
                 <label>代理验证目标</label>
@@ -511,10 +516,10 @@
               <div class="about-info">
                 <h3>指纹环境浏览器</h3>
                 <p id="about-version">版本 --</p>
-                <p>内置 Chromium 内核的独立环境浏览器：一个环境 = 独立浏览器进程 + 独立数据目录 + 独立指纹 + 独立代理出口 IP</p>
+                <p>原生 Google Chrome 独立环境：一个环境 = 独立 Chrome 进程 + 独立数据目录 + 独立指纹 + 独立代理出口 IP</p>
                 <p>指纹引擎：20+ 维度覆盖（UA/Platform/WebGL/Canvas/时区/语言/硬件等）</p>
-                <p>代理隔离：一环境一独立内核通道 + 独立节点 + 独立出口 IP（对标指纹浏览器）</p>
-                <p>支持：独立环境浏览器 / 多标签页 / 无痕标签 / 收藏栏 / 身份隔离 / 换 IP / 选节点 / 代理池 / 订阅节点 / 自动更新 / 主题切换</p>
+                <p>代理隔离：一环境一独立代理通道 + 独立节点 + 独立出口 IP（对标指纹浏览器）</p>
+                <p>支持：原生 Chrome 独立实例 / 多标签页 / 无痕窗口 / 书签收藏 / 身份隔离 / 换 IP / 选节点 / 代理池 / 订阅节点 / 自动更新 / 主题切换</p>
               </div>
               <div class="feature-card" style="margin-top: 14px; border-color: rgba(229,72,77,0.35);">
                 <div class="feature-head">
@@ -742,19 +747,19 @@
       <div class="modal-body" style="max-height: 60vh;">
         <div class="welcome-content">
           <h3>📌 这是什么？</h3>
-          <p>本应用为每个身份环境启动独立的「指纹环境浏览器」进程（内置 Chromium 内核 + 应用图标 + 独立数据目录），并注入 20+ 维度浏览器指纹，实现真正互不影响的多环境隔离。</p>
+          <p>本应用为每个身份环境启动独立的 Google Chrome 实例（原生 Chrome 界面 + 应用图标 + 独立数据目录），并注入 20+ 维度浏览器指纹，实现真正互不影响的多环境隔离。</p>
 
           <h3>🚀 如何使用？</h3>
           <ol>
             <li>在主界面点击「+ 新建环境」创建多个身份环境</li>
-            <li>点击「启动」打开该环境专属的环境浏览器（指纹自动注入）</li>
+            <li>点击「启动」打开该环境专属的 Chrome 环境窗口（指纹自动注入）</li>
             <li>点击「换环境」一键切换指纹（无需关闭浏览器）</li>
             <li>在「设置」中配置代理、时区、主题等</li>
           </ol>
 
           <h3>⚠️ 注意事项</h3>
           <ul>
-            <li>无需安装 Google Chrome：环境浏览器内核已内置</li>
+            <li>需本机已安装 Google Chrome（未检测到时可下载安装或手动选择 chrome.exe 路径）</li>
             <li>每个环境使用独立的浏览器进程与数据目录（Cookie/缓存/登录态完全隔离）</li>
             <li>指纹注入通过 CDP 协议实现，启动/切换时会自动验证</li>
             <li>删除环境会同时关闭该环境浏览器并删除其数据目录</li>

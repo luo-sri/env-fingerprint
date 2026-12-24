@@ -1,53 +1,72 @@
 /**
- * chrome-launcher.js — 真实 Chrome 实例启动器
+ * chrome-launcher.js — 原生 Google Chrome 实例启动器
  *
- * 职责：定位 chrome.exe、以独立 user-data-dir 启动、开启 CDP 调试端口
- * 每个身份 = 一个独立的 Chrome 进程 + 独立 user-data-dir
+ * 每个环境 = 一个独立的原生 Chrome 进程 + 独立 user-data-dir + 独立 --proxy-server。
+ * 不加载扩展、不使用 --app 壳、不修改 Chrome 默认行为（保留原生地址栏/标签页/菜单/设置页）。
  */
 'use strict';
 
-const { execSync, spawn } = require('child_process');
+const { execSync, execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const http = require('http');
+const { ChromeIconManager } = require('./chrome-icon');
 
-// ---- Chrome 路径定位 ----
+// ---- Chrome 路径定位（只找 Google Chrome，避免误用 Edge 冒充 Chrome）----
 function findChrome() {
-  // 1. 注册表
+  // 1. 注册表 App Paths
   const regPaths = [
     'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe',
     'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe',
     'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe'
   ];
+  // 通过 PowerShell 读取注册表 App Paths（不依赖 reg.exe）
   for (const rp of regPaths) {
     try {
-      const out = execSync(`reg query "${rp}" /ve 2>nul`, { encoding: 'utf8' });
-      const m = out.match(/REG_SZ\s+(.+)/);
-      if (m) {
-        const p = m[1].trim();
-        if (fs.existsSync(p)) return p;
-      }
+      const psReg = 'Registry::' + rp;
+      const out = execFileSync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `(Get-ItemProperty -LiteralPath '${psReg}' -ErrorAction SilentlyContinue).'(default)'`
+      ], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim();
+      if (out && fs.existsSync(out)) return out;
     } catch (e) {}
   }
-  // 2. 默认路径
+  // 2. 默认安装路径
   const defaults = [
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe')
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : ''
   ];
   for (const p of defaults) {
     if (p && fs.existsSync(p)) return p;
   }
-  // 3. Edge 兜底（Chromium 内核，兼容）
-  const edgeDefaults = [
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
-  ];
-  for (const p of edgeDefaults) {
-    if (p && fs.existsSync(p)) return p;
-  }
   return null;
+}
+
+/** 读取 Chrome 文件版本号（带缓存由调用方管理） */
+function readChromeVersion(chromePath) {
+  if (!chromePath || !fs.existsSync(chromePath)) return '';
+  try {
+    const psPath = String(chromePath).replace(/'/g, "''");
+    const out = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `(Get-Item -LiteralPath '${psPath}').VersionInfo.ProductVersion`
+    ], { encoding: 'utf8', windowsHide: true, timeout: 8000 }).trim();
+    if (/^\d+\.\d+/.test(out)) return out;
+  } catch (e) {}
+  // 兜底：从安装目录下的版本号子目录解析（安装目录可能残留旧版本目录，取版本号最大的一个）
+  try {
+    const appDir = path.dirname(chromePath);
+    const dirs = fs.readdirSync(appDir).filter(n => /^\d+\.\d+\.\d+\.\d+$/.test(n));
+    dirs.sort((a, b) => {
+      const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+      for (let i = 0; i < 4; i++) { if (pa[i] !== pb[i]) return pb[i] - pa[i]; }
+      return 0;
+    });
+    if (dirs.length) return dirs[0];
+  } catch (e) {}
+  return '';
 }
 
 // ---- 空闲端口分配 ----
@@ -63,24 +82,13 @@ function getRandomPort() {
   });
 }
 
-function isPortAlive(port, timeoutMs) {
-  return new Promise((resolve) => {
-    if (!port) return resolve(false);
-    const sock = net.connect(Number(port), '127.0.0.1');
-    let done = false;
-    const fin = (ok) => { if (done) return; done = true; try { sock.destroy(); } catch (e) {} resolve(ok); };
-    const t = setTimeout(() => fin(false), timeoutMs || 400);
-    sock.on('connect', () => { clearTimeout(t); fin(true); });
-    sock.on('error', () => { clearTimeout(t); fin(false); });
-  });
-}
-
 // ---- 等待 CDP 端口就绪 ----
-function waitForCdp(port, timeoutMs) {
-  const deadline = Date.now() + (timeoutMs || 15000);
+function waitForCdp(port, timeoutMs, isAborted) {
+  const deadline = Date.now() + (timeoutMs || 20000);
   return new Promise((resolve, reject) => {
     function check() {
-      if (Date.now() > deadline) return reject(new Error('CDP 端口超时'));
+      if (isAborted && isAborted()) return reject(new Error('Chrome 启动已取消或进程已退出'));
+      if (Date.now() > deadline) return reject(new Error('Chrome CDP 端口超时'));
       const req = http.get(`http://127.0.0.1:${port}/json/version`, (res) => {
         let body = '';
         res.on('data', (c) => { body += c; });
@@ -100,139 +108,227 @@ function waitForCdp(port, timeoutMs) {
   });
 }
 
-// ---- 删除目录（递归，用于无痕清理） ----
 function rmrf(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+}
+
+/**
+ * 用 PowerShell 只清理「命令行精确匹配 --user-data-dir」的 Chrome 进程。
+ * 绝不按镜像名或进程名批量结束 Chrome（用户本机 Chrome 不能被误杀）。
+ */
+function killProcessesForUserDataDir(userDataDir, timeoutMs) {
+  if (process.platform !== 'win32' || !userDataDir) return;
+  const psDir = String(userDataDir).replace(/'/g, "''");
+  // 精确匹配 --user-data-dir 的参数 token（支持引号或无引号，边界为空白/引号/行尾）
+  const script = [
+    "$dir = '" + psDir + "'",
+    "$norm = $dir.TrimEnd('\\')",
+    "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object {",
+    "  $c = [string]$_.CommandLine",
+    "  if (-not $c) { $false } else {",
+    "    $flag = '--user-data-dir='",
+    "    $found = $false",
+    "    $pos = $c.IndexOf($flag, [StringComparison]::OrdinalIgnoreCase)",
+    "    while ($pos -ge 0) {",
+    "      $s = $pos + $flag.Length",
+    "      if ($s -lt $c.Length -and $c[$s] -eq '\"') {",
+    "        $eq = $c.IndexOf('\"', $s + 1)",
+    "        if ($eq -gt $s -and $c.Substring($s + 1, $eq - $s - 1).TrimEnd('\\') -eq $norm) { $found = $true }",
+    "      } else {",
+    "        $e = $s",
+    "        while ($e -lt $c.Length -and -not [char]::IsWhiteSpace($c[$e])) { $e++ }",
+    "        if ($c.Substring($s, $e - $s).TrimEnd('\\') -eq $norm) { $found = $true }",
+    "      }",
+    "      if ($found) { break }",
+    "      $pos = $c.IndexOf($flag, $s, [StringComparison]::OrdinalIgnoreCase)",
+    "    }",
+    "    $found",
+    "  }",
+    "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+  ].join('\n');
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true, timeout: timeoutMs || 10000, stdio: 'ignore'
+    });
   } catch (e) {}
 }
 
 class ChromeLauncher {
-  constructor(logger, dataDir) {
-    this.logger = logger;
+  constructor(logger, dataDir, options) {
+    const opts = (typeof options === 'string') ? { chromePath: options } : (options || {});
+    this.logger = logger || { info() {}, warn() {}, error() {} };
     this.dataDir = dataDir || path.join(process.env.APPDATA || process.env.HOME || '.', 'MirageBrowser');
-    this.chromePath = findChrome();
-    this.instances = new Map(); // profileId -> { process, port, userDataDir, ephemeral }
+    this.chromePath = null;
+    if (opts.chromePath) {
+      try { this.setChromePath(opts.chromePath); } catch (e) {}
+    }
+    if (!this.chromePath) this.chromePath = findChrome();
+    this._versionCache = null; // { path, version }
+    this.instances = new Map(); // profileId -> { process, port, userDataDir, ephemeral, profileId, pid, closing }
+    this.iconManager = new ChromeIconManager({
+      logger: this.logger,
+      dataDir: this.dataDir,
+      iconPath: opts.iconPath || path.join(__dirname, '..', '..', 'app-icon.ico')
+    });
+    this.onExit = null;
   }
 
-  /** 重新查找 Chrome 路径 */
   _findChrome() {
     return findChrome();
   }
 
+  clearVersionCache() {
+    this._versionCache = null;
+  }
+
+  /** 设置自定义 Chrome 可执行文件路径（校验文件名与存在性） */
+  setChromePath(p) {
+    if (!p || typeof p !== 'string') throw new Error('Chrome 路径不能为空');
+    const base = path.basename(p).toLowerCase();
+    if (base !== 'chrome.exe') throw new Error('请选择 Google Chrome 的 chrome.exe 可执行文件');
+    if (!fs.existsSync(p)) throw new Error('所选 chrome.exe 不存在：' + p);
+    const st = fs.statSync(p);
+    if (!st.isFile()) throw new Error('所选路径不是文件');
+    this.chromePath = p;
+    this.clearVersionCache();
+    return true;
+  }
+
   isAvailable() {
-    return !!this.chromePath;
+    return !!(this.chromePath && fs.existsSync(this.chromePath));
   }
 
-  /**
-   * 清理占用同一 user-data-dir 的残留 Chrome（见 launch 内说明）。
-   * 只有检测到该目录的 DevToolsActivePort 仍可连通时才执行，正常启动无额外开销。
-   */
-  async _killStaleProfileChrome(dataRoot, profileId) {
-    try {
-      const existing = this.instances.get(profileId);
-      if (existing) {
-        try { existing.process.kill(); } catch (e) {}
-        this.instances.delete(profileId);
-        await new Promise(r => setTimeout(r, 300));
+  /** 获取真实 Chrome 版本号（一次缓存，按路径失效） */
+  getVersion() {
+    if (!this.isAvailable()) return '';
+    if (this._versionCache && this._versionCache.path === this.chromePath) return this._versionCache.version;
+    const version = readChromeVersion(this.chromePath);
+    this._versionCache = { path: this.chromePath, version };
+    return version;
+  }
+
+  /** 供外部指定 Chrome 版本缓存（如已预热） */
+  get chromeVersion() { return this.getVersion(); }
+
+  _killStaleByDataDir(dataRoot) {
+    if (this.instances && dataRoot) {
+      for (const [id, inst] of [...this.instances.entries()]) {
+        if (inst && inst.userDataDir === dataRoot) {
+          try { this.close(id); } catch (e) {}
+        }
       }
-      let port = 0;
-      try {
-        const f = path.join(dataRoot, 'DevToolsActivePort');
-        if (fs.existsSync(f)) port = parseInt(String(fs.readFileSync(f, 'utf8')).split(/\r?\n/)[0], 10) || 0;
-      } catch (e) {}
-      if (!port || !(await isPortAlive(port, 350))) return;
-      if (this.logger) this.logger.warn('发现残留 Chrome 占用环境目录，先清理再启动', { profileId, port });
-      try {
-        const { execFileSync } = require('child_process');
-        const ps = [
-          "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\"",
-          "| Where-Object { $_.CommandLine -like '*chrome-profiles\\" + profileId + "*' }",
-          "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-        ].join(' ');
-        execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 6000, stdio: 'ignore' });
-      } catch (e) {}
-      await new Promise(r => setTimeout(r, 400));
-    } catch (e) {}
+    }
+    killProcessesForUserDataDir(dataRoot, 10000);
+  }
+
+  /** 兼容旧私有方法：清理占用同一 user-data-dir 的残留 Chrome */
+  async _killStaleProfileChrome(dataRoot, profileId) {
+    const existing = profileId ? this.instances.get(profileId) : null;
+    if (existing) {
+      try { this.close(profileId); } catch (e) {}
+      await new Promise(r => setTimeout(r, 300));
+    }
+    killProcessesForUserDataDir(dataRoot, 10000);
+    await new Promise(r => setTimeout(r, 250));
+  }
+
+  /** public 残留清理接口（删除环境流程会调用） */
+  killStale(profileId) {
+    if (!profileId) return false;
+    const dataRoot = path.join(this.dataDir, 'chrome-profiles', profileId);
+    this._killStaleByDataDir(dataRoot);
+    return true;
+  }
+
+  /** 聚焦指定环境已运行的 Chrome 窗口 */
+  focusWindow(profileId) {
+    const inst = this.instances.get(profileId);
+    if (!inst) return false;
+    return this.iconManager.focus(inst.userDataDir);
   }
 
   /**
-   * 启动一个 Chrome 实例（对应一个身份）
-   * @param {object} profile  身份配置（含 id, fingerprint, proxy）
-   * @param {object} options  { ephemeral, incognito, url }
-   * @returns {Promise<{ port, wsEndpoint, profileId }>}
+   * 启动一个原生 Chrome 实例（对应一个环境）
+   * @param {object} profile 身份配置（含 id, fingerprint, proxy）
+   * @param {object} options { ephemeral, incognito, url, initialBlank, initialBlankUrl, iconPath }
+   * @returns {Promise<{ port, wsEndpoint, profileId, pid }>}
    */
   async launch(profile, options) {
-    if (!this.chromePath) throw new Error('未找到 Chrome，请安装 Google Chrome');
+    if (!this.isAvailable()) throw new Error('未找到 Google Chrome，请安装 Google Chrome 或在设置中手动指定 chrome.exe 路径');
     const opts = options || {};
     const port = await getRandomPort();
 
-    // user-data-dir：与 profile-manager.userDataDir() 一致
     const dataRoot = path.join(this.dataDir, 'chrome-profiles', profile.id);
     fs.mkdirSync(dataRoot, { recursive: true });
 
-    // 关键（v2.5.0）：清理占用同一 user-data-dir 的残留 Chrome。
-    // 若上次异常退出/应用重启后旧 Chrome 还活着，新启动的 chrome.exe 会把命令行
-    // 转交给旧进程（Singleton 机制）→ 旧进程没有新的 --proxy-server 参数，
-    // 用户看到的就是"打开了原生 Chrome、代理没生效"。
+    // 关键：启动前清理占用同一 user-data-dir 的残留 Chrome，避免 Chrome Singleton
+    // 把命令行转交给旧进程导致新 --proxy-server 参数失效。
     await this._killStaleProfileChrome(dataRoot, profile.id);
 
     const args = [
       `--user-data-dir=${dataRoot}`,
       `--remote-debugging-port=${port}`,
-      '--disable-first-run',
       '--no-first-run',
+      '--disable-first-run',
       '--no-default-browser-check',
       '--disable-default-apps',
       '--hide-crash-restore-bubble',
-      '--disable-background-networking',
-      '--disable-component-update',
-      // 网络泄漏防护（代理环境下必须）：
-      // 1) WebRTC 禁止"非代理 UDP"，否则真实 IP 可能通过 ICE 泄漏给远端
+      '--disable-session-crashed-bubble',
+      // 网络泄漏防护：
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-      // 2) 关闭 DNS 预取（预取走系统解析器 → DNS 泄漏真实所在地）
       '--dns-prefetch-disable',
-      '--disable-features=PreconnectToSearch,NetworkPrediction,TranslateUI',
-      // 3) 关闭 QUIC（UDP 443 可能绕过 HTTP 代理）
       '--disable-quic',
-      // 4) 本地面板/内核端口直连（注意：不能加 <-loopback>，那会把回环流量也塞进代理）
-      '--proxy-bypass-list=127.0.0.1;localhost',
-      // 不加 --no-sandbox：真实 Chrome 不需要
+      // 本地 IP 检测页直连（不加 <-loopback>）
+      '--proxy-bypass-list=127.0.0.1;localhost'
+      // 保持原生沙箱与扩展机制，不使用命令行加载扩展、禁用扩展或关闭沙箱参数
     ];
 
-    // 浏览器界面语言跟随环境指纹（否则中文系统下日语环境界面仍是中文，特征明显）
+    // 界面语言跟随指纹
     const fpLang = profile.fingerprint && profile.fingerprint.languages && profile.fingerprint.languages[0];
     if (fpLang) args.push('--lang=' + fpLang);
 
-    // 代理参数（见文件末尾 buildProxyArg 的详细说明）
     const proxyArg = buildProxyArg(profile);
     const px = (profile && profile.proxy) || {};
-    if (px.mode && px.mode !== 'none' && !proxyArg) {
+    if ((!px.mode || px.mode !== 'none') && !proxyArg) {
       throw new Error('代理已启用但无法生成 --proxy-server 参数，已拒绝以直连方式启动（避免真实 IP 泄漏）');
     }
     if (proxyArg) args.push(proxyArg);
 
-    // 无痕
-    if (opts.incognito) {
-      args.push('--incognito');
+    if (opts.incognito) args.push('--incognito');
+
+    // 初始 URL：默认先打开 about:blank，待 CDP autoAttach 注入就绪后再导航到检测页，
+    // 彻底避免首个文档在指纹脚本注册前执行（首帧裸奔）。
+    if (opts.initialBlank || !opts.url) {
+      args.push(opts.initialBlankUrl || 'about:blank');
+    } else if (opts.appMode) {
+      args.push('--app=' + opts.url);
+    } else {
+      args.push(opts.url);
     }
 
-    // 首页 URL（null = Chrome 默认首页）
-    if (opts.url) {
-      // 独立窗口模式：--app 启动后没有地址栏/标签栏，视觉上就是一个独立应用窗口，
-      // 窗口标题跟随页面标题（检测页标题带产品名 + 环境名）。
-      if (opts.appMode) args.push('--app=' + opts.url);
-      else args.push(opts.url);
-    }
-    // 不传 url → Chrome 打开默认首页
+    this.logger.info('启动原生 Chrome（隐藏窗口预置图标后显示，零闪现）', { profileId: profile.id, port, proxyArg: proxyArg || '(直连)', userDataDir: dataRoot });
 
-    this.logger.info('启动 Chrome', { profileId: profile.id, port, proxyArg: proxyArg || '(直连)', userDataDir: dataRoot, args: args.join(' ').slice(0, 220) });
+    // 提前注册图标看护目标（后台 watcher 立即拉起，作为后续新窗口 / favicon 变更的持续保障）
+    try { this.iconManager.addTarget(dataRoot, opts.iconPath); } catch (e) { this.logger.warn('注册图标目标失败', { err: String(e) }); }
 
-    const child = spawn(this.chromePath, args, {
-      detached: false,
-      stdio: 'ignore',
-      windowsHide: false
+    let child = null;
+    let browserPid = 0;
+    const spawnDirect = () => spawn(this.chromePath, args, {
+      detached: false, stdio: 'ignore', windowsHide: false
     });
+
+    // 优先走「SW_HIDE 隐藏创建 → WM_SETICON → ShowWindow 显示」的确定性零闪现启动器
+    try {
+      const hl = this.iconManager.launchHidden(this.chromePath, args);
+      child = hl.child;
+      hl.browserPidPromise.then((bp) => {
+        if (bp && bp > 0) browserPid = bp;
+      }).catch(() => {});
+      this.logger.info('已使用隐藏窗口启动器拉起 Chrome', { profileId: profile.id, helperPid: child.pid });
+    } catch (e) {
+      this.logger.warn('隐藏窗口启动器不可用，回退直接启动', { err: String(e && e.message || e) });
+      child = spawnDirect();
+    }
 
     const instance = {
       process: child,
@@ -240,69 +336,140 @@ class ChromeLauncher {
       userDataDir: dataRoot,
       ephemeral: !!opts.ephemeral,
       profileId: profile.id,
-      pid: child.pid
+      pid: browserPid || child.pid,
+      browserPid: 0,
+      helperPid: child.pid,
+      closing: false,
+      exitNotified: false
     };
     this.instances.set(profile.id, instance);
 
-    // 等待 CDP 就绪（失败必须清理实例，否则 UI 会显示"运行中"但实际没有浏览器）
+    const bindBrowserPid = () => {
+      const p = browserPid;
+      if (p && this.instances.get(profile.id) === instance) {
+        instance.browserPid = p;
+        instance.pid = p;
+      }
+    };
+    const pidPoll = setInterval(bindBrowserPid, 150);
+    if (pidPoll.unref) pidPoll.unref();
+
+    const scheduleCleanup = () => {
+      clearInterval(pidPoll);
+      if (instance.ephemeral) {
+        const t = setTimeout(() => rmrf(instance.userDataDir), 2000);
+        if (t.unref) t.unref();
+      }
+      try {
+        if (!this.instances.has(profile.id)) this.iconManager.removeTarget(dataRoot);
+      } catch (e) {}
+    };
+
+    const attachExit = (c) => {
+      c.on('exit', (code) => {
+        this.logger.info('Chrome 退出', { profileId: profile.id, code });
+        // 只删除自己这个实例，绝不误删后来重启的新实例
+        const wasCurrent = this.instances.get(profile.id) === instance;
+        if (wasCurrent) {
+          this.instances.delete(profile.id);
+          this.iconManager.removeTarget(dataRoot);
+        }
+        scheduleCleanup();
+        if (!instance.exitNotified) {
+          instance.exitNotified = true;
+          if (this.onExit) { try { this.onExit(profile.id); } catch (e) {} }
+        }
+      });
+    };
+    attachExit(child);
+
     let cdpInfo;
     try {
-      cdpInfo = await waitForCdp(port, 20000);
+      cdpInfo = await waitForCdp(port, 20000, () => {
+        if (browserPid > 0) return false; // 浏览器已拉起，CDP 仍在初始化
+        return child.exitCode !== null && child.exitCode !== 0;
+      });
     } catch (e) {
-      this.logger.warn('Chrome CDP 未就绪，清理实例', { profileId: profile.id, port, err: String(e) });
-      this.instances.delete(profile.id);
-      try { child.kill(); } catch (e2) {}
-      throw e;
-    }
-    this.logger.info('Chrome CDP 就绪', { profileId: profile.id, port, browser: cdpInfo.Browser });
-
-    // 进程退出处理
-    child.on('exit', (code) => {
-      this.logger.info('Chrome 退出', { profileId: profile.id, code });
-      this.instances.delete(profile.id);
-      // 通知 UI 更新状态
-      if (this.onExit) { try { this.onExit(profile.id); } catch(e) {} }
-      // 无痕身份关闭后清理 user-data-dir
-      if (instance.ephemeral) {
-        setTimeout(() => rmrf(instance.userDataDir), 2000);
+      // 启动器可能在拉起 Chrome 前就失败退出：回退直接启动再试一次，保证可用性
+      if (!instance.closing && browserPid === 0 && !instance.exitNotified) {
+        this.logger.warn('隐藏窗口启动器未成功拉起 Chrome，回退直接启动', { profileId: profile.id, err: String(e && e.message || e) });
+        instance.exitNotified = false; // 重置退出标记交由新进程负责
+        try {
+          const dc = spawnDirect();
+          instance.process = dc;
+          instance.pid = dc.pid;
+          instance.browserPid = 0;
+          attachExit(dc);
+          cdpInfo = await waitForCdp(port, 20000, () => dc.exitCode !== null || dc.killed);
+        } catch (e2) {
+          e = e2;
+        }
+        if (!cdpInfo) { /* fall through to cleanup below */ }
       }
-    });
+      if (!cdpInfo) {
+        this.logger.warn('Chrome CDP 未就绪，清理实例', { profileId: profile.id, port, err: String(e) });
+        instance.closing = true;
+        if (this.instances.get(profile.id) === instance) this.instances.delete(profile.id);
+        for (const pidToKill of [instance.browserPid, instance.helperPid, instance.process && instance.process.pid]) {
+          if (pidToKill) { try { execFileSync('taskkill.exe', ['/PID', String(pidToKill), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 8000 }); } catch (e2) {} }
+        }
+        killProcessesForUserDataDir(dataRoot, 8000);
+        scheduleCleanup();
+        throw e;
+      }
+    }
+
+    this.logger.info('Chrome CDP 就绪', { profileId: profile.id, port, browser: cdpInfo.Browser });
 
     return {
       port,
       wsEndpoint: cdpInfo.webSocketDebuggerUrl,
       profileId: profile.id,
-      pid: child.pid
+      pid: instance.browserPid || instance.pid
     };
   }
 
-  /** 关闭某身份的 Chrome 实例 */
+  /** 关闭某身份的原生 Chrome（杀 Chrome 树 + 启动器树 + 精确 user-data-dir 兜底，幂等） */
   close(profileId) {
     const inst = this.instances.get(profileId);
-    if (!inst) return;
-    try {
-      // 优雅关闭：通过 CDP Browser.close
-      inst.process.kill();
-    } catch (e) {}
+    if (!inst) {
+      return false;
+    }
+    if (inst.closing) return false;
+    inst.closing = true;
+    if (this.instances.get(profileId) === inst) this.instances.delete(profileId);
+
+    const killPids = new Set([inst.browserPid, inst.pid, inst.process && inst.process.pid, inst.helperPid].filter(p => p && p > 0));
+    for (const p of killPids) {
+      try {
+        execFileSync('taskkill.exe', ['/PID', String(p), '/T', '/F'], {
+          windowsHide: true, stdio: 'ignore', timeout: 8000
+        });
+      } catch (e) {}
+    }
+    // 兜底：确保同一 user-data-dir 下没有残留 chrome 进程占用目录
+    try { killProcessesForUserDataDir(inst.userDataDir, 10000); } catch (e) {}
+    this.iconManager.removeTarget(inst.userDataDir);
+
     if (inst.ephemeral) {
-      setTimeout(() => rmrf(inst.userDataDir), 2000);
+      const t = setTimeout(() => rmrf(inst.userDataDir), 2000);
+      if (t.unref) t.unref();
     }
-    this.instances.delete(profileId);
+    return true;
   }
 
-  /** 关闭所有 Chrome 实例 */
+  /** 关闭所有 Chrome 实例并停止图标 watcher */
   closeAll() {
-    for (const pid of [...this.instances.keys()]) {
-      this.close(pid);
+    for (const id of [...this.instances.keys()]) {
+      try { this.close(id); } catch (e) {}
     }
+    try { this.iconManager.stop(); } catch (e) {}
   }
 
-  /** 获取某身份的运行时信息 */
   get(profileId) {
     return this.instances.get(profileId);
   }
 
-  /** 获取所有运行中实例 */
   list() {
     return [...this.instances.values()];
   }
@@ -310,17 +477,7 @@ class ChromeLauncher {
 
 /**
  * 算出该环境的 `--proxy-server` 参数（无代理返回空串）。
- *
- * v2.4.4 血泪教训：`profile.proxy.channel` 是**唯一事实来源**。
- *   - `pool` / `fixed` 记的是"用户选的"，`channel` 记的是"实际在用的"；
- *   - 一旦发生"降级救援"，两者会不一致，旧实现 fallback 到 pool 就会让浏览器
- *     走一个跟界面显示完全不同的代理（用户实测：选的瑞士节点，实际出口却是
- *     另一个免费代理的 IP，换 IP 永远是同一个）。
- *
- * 三种通道的入口完全不同，必须分别处理：
- *   core     → 内核为环境分配的独立 listener（127.0.0.1:41xxx）
- *   relay    → 本地中继端口（已代填 Proxy-Authorization / SOCKS5 认证）
- *   upstream → 无认证的明文上游，Chrome 直连
+ * `profile.proxy.channel` 是唯一事实来源（避免降级救援后 pool 与实际通道不一致）。
  */
 function buildProxyArg(profile) {
   const px = (profile && profile.proxy) || {};
@@ -331,6 +488,9 @@ function buildProxyArg(profile) {
     if (channel.upstream && channel.upstream.host) {
       const up = channel.upstream;
       return `--proxy-server=${up.scheme || 'http'}://${up.host}:${up.port}`;
+    }
+    if (channel.host && channel.port) {
+      return `--proxy-server=${channel.scheme || 'http'}://${channel.host}:${channel.port}`;
     }
   }
   if (px.fixed && px.fixed.host) {
@@ -343,4 +503,10 @@ function buildProxyArg(profile) {
   return '';
 }
 
-module.exports = { ChromeLauncher, findChrome, buildProxyArg };
+/** 仅返回 Chromium --proxy-server 的值部分（无代理返回空串） */
+function buildProxyServer(profile) {
+  const arg = buildProxyArg(profile);
+  return arg ? arg.replace(/^--proxy-server=/, '') : '';
+}
+
+module.exports = { ChromeLauncher, findChrome, buildProxyArg, buildProxyServer, readChromeVersion };

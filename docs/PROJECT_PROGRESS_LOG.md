@@ -803,7 +803,7 @@ Electron E2E（隔离数据目录）                     30/30 PASS
 ### 2）站点/快捷导航图标不是官方图标且加载慢
 - 根因：面板直接 `<img src="https://站点/favicon.ico">`，每次都走网络且部分站点无 favicon / 被拦截；失败回退 Google s2 也依赖外网。
 - 方案：新增 `favicon-cache.js` + `/favicon` 端点：先读本地缓存；未命中经环境代理端口抓取站点官方 `/favicon.ico`、`/apple-touch-icon.png`（竞速），失败回退 Google s2 / DuckDuckGo；魔数校验拒绝 HTML 错误页；同 key 并发去重；落盘 90 天。
-- 验证：单测 3 项；E2E 百度图标首次 `cached=0` 二次 `cached=1`；经环境代理端口抓到 `api.gyapi.xyz` 官方图标；无图标站点返回 404 不返回 HTML；面板 13 个图标全部走 `/favicon`。
+- 验证：单测 3 项；E2E 百度图标首次 `cached=0` 二次 `cached=1`；经环境代理端口抓到目标站点官方图标；无图标站点返回 404 不返回 HTML；面板 13 个图标全部走 `/favicon`。
 
 ### 3）改名「指纹环境浏览器」+ 独立环境浏览器（应用图标/独立数据/删除清理）
 - 根因：旧架构启动系统 Chrome（共享 Chrome 安装与图标，用户担心数据互通且无法用应用图标区分）。

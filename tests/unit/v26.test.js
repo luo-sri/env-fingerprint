@@ -98,14 +98,13 @@ test('界面 i18n 字典：英文/繁体覆盖主界面关键文案，且三态�
   assert.match(html, /id="btn-subscribe-hint-close"/);
 });
 
-test('环境浏览器实现包含多标签/无痕/收藏栏关键能力', () => {
-  const src = read('src/browser/env-browser.js');
-  assert.match(src, /createTab/);
-  assert.match(src, /fromPartition\('mirage-incognito-/);
-  assert.match(src, /bookmarks\.json/);
-  assert.match(src, /setWindowOpenHandler/);
-  assert.match(src, /tab-incognito/);
-  assert.match(src, /bookmark-add/);
+test('环境浏览器回归原生 Google Chrome：主进程使用 ChromeLauncher 且不引用自绘壳', () => {
+  const main = read('src/controller/main.js');
+  assert.match(main, /new ChromeLauncher\(logger, dataDir/);
+  assert.ok(!main.includes("require('./env-browser-launcher')"), '主进程不再引入 EnvBrowserLauncher');
+  assert.ok(!main.includes('--env-browser') && !main.includes('IS_ENV_BROWSER'), '主进程不再处理 --env-browser 自绘壳分支');
+  assert.ok(main.includes("ipcMain.handle('chrome:check'") && main.includes('builtin: false'), 'chrome:check 返回真实 Chrome 语义');
+  assert.ok(main.includes("https://www.google.com/chrome/"), 'chrome:openDownload 打开 Chrome 官方下载页');
 });
 
 test('内核 buildConfig：订阅 proxy-groups 为 4 空格/0 空格缩进时仍生成合法 YAML（v2.6 内核启动失败根因）', () => {
@@ -148,15 +147,14 @@ test('内核停止接口不对渲染层暴露（防误触关闭）', () => {
   assert.match(main, /urlMasked: masked/);
 });
 
-test('环境浏览器指纹主通道走 fp-preload 主世界注入（不依赖 CDP reload 竞态）', () => {
-  const eb = read('src/browser/env-browser.js');
-  const launcher = read('src/controller/env-browser-launcher.js');
-  const preload = read('src/browser/fp-preload.js');
-  assert.ok(eb.includes("preload: path.join(__dirname, 'fp-preload.js')"), '内容视图挂载 fp-preload');
-  assert.ok(eb.includes('contextIsolation: false'), '内容视图关闭隔离使 preload 直接作用于主世界');
-  assert.ok(launcher.includes("require('../shared/fp-script')") && launcher.includes('fpScript:'), '启动器把指纹脚本写入 browser-config.json');
-  assert.ok(preload.includes('vm.runInThisContext'), 'preload 用 runInThisContext 在主世界执行脚本');
-  assert.ok(!preload.includes('exposeInMainWorld') && !preload.includes('ipcRenderer'), 'fp-preload 不向页面暴露任何桥接能力');
+test('原生 Chrome 指纹走 CDP autoAttach 在文档脚本前注入且保持 session 不断开', () => {
+  const cdp = read('src/controller/cdp-client.js');
+  assert.ok(cdp.includes("Target.setAutoAttach") && cdp.includes('waitForDebuggerOnStart: true') && cdp.includes('flatten: true'), '开启 flatten autoAttach 与启动前暂停');
+  assert.ok(cdp.includes('Page.addScriptToEvaluateOnNewDocument') && cdp.includes('Network.setUserAgentOverride'), 'session 上注册新文档脚本与 UA 覆盖');
+  assert.ok(cdp.includes('Runtime.runIfWaitingForDebugger'), '注入完成后放行 debugger');
+  assert.ok(cdp.includes('payload.sessionId = sessionId'), '通过顶层 sessionId 复用 browser WS 发送会话命令');
+  assert.ok(cdp.includes("state.proxyAuth") && cdp.includes('if (!current.username) return null;'), '代理无 username 时绝不开启 Fetch 认证拦截');
+  assert.ok(!/args\.push\(['"]--load-extension/.test(cdp), 'CDP 客户端不拼接命令行加载扩展参数');
 });
 
 test('订阅导入 coreStartError 在条件块外声明（避免导入成功却报 ReferenceError）', () => {

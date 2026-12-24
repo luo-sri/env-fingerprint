@@ -97,7 +97,9 @@ git push origin main --tags
 
 ### 1.6 发 GitHub Release
 
-网页操作：**Releases → Draft a new release** → 选 `v2.4.5` → 上传 `dist/` 里两个 exe → 粘贴 CHANGELOG 对应段落 → Publish。
+先按 [1.7 Release 说明规范](#17-release-说明规范) 编写 `docs/RELEASE_NOTES_<version>.md` 并通过检查脚本，再创建 Release。
+
+网页操作：**Releases → Draft a new release** → 选对应 tag → 上传 `dist/` 里两个 exe（重命名为标准英文附件名）→ 粘贴 `docs/RELEASE_NOTES_<version>.md` 全文（不要直接粘贴含根因分析的 CHANGELOG 内部段落）→ Publish。
 
 或用 `gh` CLI（**必须先复制为英文附件名再上传**）：
 
@@ -117,6 +119,34 @@ gh release create "v2.6.0" \
 > 2. 应用内更新器 `src/controller/updater.js` 固定匹配 `browser-env-fingerprint-Setup-<version>.exe`（正则 `/Setup.*\.exe$/i`），下载地址也是按此英文名拼出的。
 > 因此 Release 附件名必须是 `browser-env-fingerprint-Setup-x.y.z.exe` 与 `browser-env-fingerprint-Portable-x.y.z.exe`。仓库 slug 若修改必须同步改 `updater.js` 的 `DEFAULT_REPO` 并重新打包，否则旧用户应用内更新会失效。
 
+### 1.7 Release 说明规范
+
+Release 标题保持简洁：`vX.Y.Z`（或 `vX.Y.Z — 指纹环境浏览器`），不带「N 项反馈专项修复」等副标题。
+
+正文模板见 [`.github/release-template.md`](../.github/release-template.md)，结构固定为：
+
+1. `## 新增功能`：新增了哪些功能（没有实质内容时整段省略，不写「无」凑数）；
+2. `## 优化与改善`：交互、性能、稳定性、兼容性、界面体验等做了什么优化与改善；
+3. `## 已知问题修复`：修复了哪些已知问题（只写问题现象与修复结果）；
+4. `## 下载与安装`：英文附件名（Setup / Portable）、系统要求、覆盖升级与数据保留说明、SmartScreen「更多信息 → 仍要运行」提示；如有真实核对过的 SHA-256 则附上代码块（可用 `Get-FileHash <file> -Algorithm SHA256` 计算）。
+
+**明确禁止写入的内容**：
+
+- 需求来源、用户原话、「用户要求」「老板要求」等内部称呼；
+- 需求条目编号复述（如「需求13」「需求 7」）、「N 项反馈专项修复」表格或问题清单复盘；
+- AI 对话或提示词痕迹（如「需求理解 → 根因定位 → 方案与可行性推理」「prompt」）；
+- 根因排查过程、代码级调试日记、沙箱/测试环境踩坑备忘（这类内容放内部开发记录，不进公开 Release）；
+- 本机盘符路径（`C:\Users\...`、`D:\...`）、个人目录、订阅链接或 token、特定机场域名、客服 QQ 号码（产品内已有入口，Release 不重复宣传）；
+- 夸大口号、拉踩同行的营销话术或「图标丑」「误触」「一键修复 bug」等口语化措辞。
+
+发布前必须运行文案检查脚本（零外部依赖）：
+
+```bash
+node scripts/check-release-notes.js
+# 或检查指定文件：
+node scripts/check-release-notes.js docs/RELEASE_NOTES_x.y.z.md
+```
+
 ---
 
 ## 2. 打包常见问题
@@ -135,10 +165,12 @@ gh release create "v2.6.0" \
 
 - [ ] 三处版本号一致
 - [ ] 测试全绿（unit / relay / egress / sources）
-- [ ] CHANGELOG 已写（含"为什么改"，不只写"改了什么"）
+- [ ] `docs/PROJECT_CHANGELOG.md` 已记录本次版本变更
 - [ ] `npm run build:win` 成功
-- [ ] 安装包冒烟测试通过（含卸载不删数据）
-- [ ] Release 附件已上传、说明清晰
+- [ ] 安装包冒烟测试通过（免 UAC、覆盖升级保留配置、默认卸载保留个人数据）
+- [ ] `docs/RELEASE_NOTES_<version>.md` 按「新增功能 / 优化与改善 / 已知问题修复 / 下载与安装」结构编写，且 `node scripts/check-release-notes.js` 退出码为 0
+- [ ] Release 标题简洁（仅版本号），附件已重命名为标准英文名并上传
+- [ ] 如正文附 SHA-256，已用 `Get-FileHash` 实测核对与上传附件一致（未核对则不写）
 - [ ] README 的下载链接/releases 路径可用
 
 ---
