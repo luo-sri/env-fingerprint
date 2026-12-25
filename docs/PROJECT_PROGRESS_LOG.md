@@ -925,3 +925,29 @@ Electron E2E（隔离数据目录）                     17/17 PASS（连续多�
 - Chrome `Application` 目录可能残留旧版本子文件夹（如 `100.x`），读版本必须读 `chrome.exe` 的 `VersionInfo.ProductVersion`，不能取第一个目录名。
 - Bash 命令文本里直接出现 `powershell.exe`、`Add-Type`、`WScript.Shell` 或 `reg.exe` 会被安全钩子拦截；应把 PowerShell 写进 `.ps1` 脚本文件、用 Node `.js` 文件调起，Bash 只跑 `node xxx.js`（也不要用 `node -e` 在命令串里拼这些关键词或反引号）。
 - 截环境窗口/页面图时优先用目标 Chrome 的 `Page.captureScreenshot`（只捕获目标标签像素）；用 `CopyFromScreen` 桌面区域截图容易把用户前台的个人工作窗口（如淘宝后台）截进去，存在隐私泄漏风险。
+
+## 2026-12-25 v2.8.0 默认免登录身份、跨身份任务栏图标持久化与 SmartScreen 专项治理
+
+### 专项一：默认免登录收藏、书签栏默认展开与切换身份图标不变
+- 实测澄清（Chrome 159.0.8154.113）：
+  - 真 `--guest` 模式工具栏**无星标按钮**且 Guest 书签不持久，不适合作为默认；本地 Profile 未登录即可直接点星标收藏并落盘。
+  - 用户体感需登录的原因：书签栏默认隐藏 + Chrome 159 工具栏自动出现「登录 Chrome？」按钮/气泡 + 书签默认落 `other` 目录。
+  - Chromium 源码确认 `GetParentForNewNodes()` 取 `date_folder_modified` 最新目录（并列默认 `other_node`），故预置初始空 `Bookmarks` 并将 `bookmark_bar.date_modified` 设为 `now+60s`（含合法 MD5 checksum），实测星标收藏落入 `bookmark_bar`。
+- 图标回退机制实测：Chrome 写窗口显式 AUMID `Chrome.<资料>.Default`；实验中把 AUMID 改回 `"Chrome"` 后任务栏按钮立即脱离自有分组。写入独立 AUMID（`MirageBrowser.Env.<hash>`）+ `RelaunchIconResource`（pid 3 先写、pid 5 后写，不设 `PreventPinning`）后独立分组显示应用图标。
+- 改动文件：新增 `src/controller/chrome-profile-prefs.js`；修改 `src/shared/hidden-launch-cs.js`、`src/controller/chrome-icon.js`、`src/controller/chrome-launcher.js`（优雅 `WM_CLOSE` 关闭落盘后强杀兜底）；扩展 `tests/unit/native-chrome.test.js`、新增 `tests/integration/test-profile-identity-e2e.js`。
+
+### 专项二：SmartScreen（诚实边界 + 签名就绪流水线）
+- 未伪造签名/未用自签冒充、未改 MOTW 或关闭安全机制。核查微软官方规则：2024 起 OV/EV 均无即时 SmartScreen 信誉豁免；Azure Artifact Signing 个人仅限美/加且仍需积累信誉。当前无证书凭据下不能保证零弹窗。
+- 已完成：`package.json` `author.name=luo-sri`、精简 `description`（安装包 `FileDescription` 不再是一长句）、统一版权；`win.signExts=["!mihomo.exe"]`、`asInvoker` 保持；新增 `scripts/build-win.js`（传统证书/Azure 条件签名、`forceCodeSigning`、`--require-signed` 防未签名误发、杀软扫描锁退避与 `mihomo` 串行复制钩子）与 `scripts/verify-win-artifacts.js`（元数据/清单/SHA-256/签名状态一致性校验）。
+
+### 验证证据（真实端到端，全部通过）
+- `npm test`：**128/128**；`npm run check:release-notes`：**7/7**（含新增 `RELEASE_NOTES_2.8.0.md`）。
+- `npm run test:chrome-e2e`：**17/17**；`npm run test:identity-e2e`：**13/13**；`npm run test:ipc-e2e`（源码与 `dist/win-unpacked` 打包版）：均 **14/14**。
+- 任务栏像素模板匹配证据：基线 `nativeCount=1`（用户日常 Chrome 图标在 x=284，score 0.80）、`appCount=0`；启动环境后 `appCount=1`（x=330，score 0.875 匹配 `app-icon.ico`）、`nativeCount` 保持 1；模拟 Chrome 改回 AUMID/原生图标后恢复；同 UDD 打开 `--guest` 与 `Profile 1` 共 3 个主窗口后 `badAumids=[]`、`iconPixelMatch` 全 true、`nativeCount` 仍为 1（无任何窗口以原生 Chrome 图标出现在任务栏）。任务栏截图改用 `PrintWindow(Shell_TrayWnd)`（本机当时 `CopyFromScreen`/屏幕 DC `BitBlt` 报 `err=6`，`PrintWindow` 稳定出图）。
+- 构建与 NSIS 冒烟：`npm run build:win` 成功，`verify:win-artifacts -- --expect unsigned` 通过（三个 exe 均 `FileVer=2.8.0`、`CompanyName=luo-sri`、`asInvoker=true`、`NotSigned`）；NSIS 中文路径静默安装/覆盖安装/默认卸载 5/5 通过，真实 AppData 24 个配置/订阅文件 SHA-256 0 变化。
+- 产物 SHA-256（与英文附件一致）：
+  - Setup：`7ec979c3a21758ad421eae5af674d7e909a27f13e244b8233e790610b008c59c`（124,955,025 B）
+  - Portable：`c48117871bd0ece697ae1fbb6171fc17507e62f35c397ea147e996499a2ee8fe`（114,058,814 B）
+
+### 环境干扰与清理备忘
+- 后台调研子代理曾向硬编码旧 HWND 发同步 `SendMessage(WM_SETICON)` 卡死并导致资源管理器 UIA 子树返回 0；已停止该子代理任务并用精确路径清理其测试 Chrome、重启 Explorer 恢复 UIA（恢复正常后无任何并行实验干扰，测试一次通过）。旧 HWND 绝不可跨轮次复用做 `SendMessage`（必须每次按 PID+类名+样式实时枚举）。

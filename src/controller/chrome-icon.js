@@ -17,8 +17,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
 const { buildHiddenLauncherCSharp } = require('../shared/hidden-launch-cs');
+const { computeEnvAumid } = require('./chrome-profile-prefs');
 
 const WM_GETICON = '0x7F';
 const WM_SETICON = '0x80';
@@ -43,6 +44,41 @@ function buildWatcherScript() {
     '    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);',
     '    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);',
     '    [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);',
+    '    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLong32(IntPtr h, int idx);',
+    '    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLong64(IntPtr h, int idx);',
+    '    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);',
+    '    static long GetStyle(IntPtr h) { return Environment.Is64BitProcess ? GetWindowLong64(h, -16).ToInt64() : GetWindowLong32(h, -16); }',
+    '    [StructLayout(LayoutKind.Sequential)] public struct PK { public Guid f; public uint p; }',
+    '    [StructLayout(LayoutKind.Explicit)] public struct PV { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr ptr; }',
+    '    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+    '    public interface IS { int GetCount(out uint n); int GetAt(uint i, out PK k); int GetValue(ref PK k, IntPtr pv); int SetValue(ref PK k, ref PV v); int Commit(); }',
+    '    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr h, ref Guid iid, out IS s);',
+    '    static Guid IID_PS = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");',
+    '    static Guid FMT_AUM = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");',
+    '',
+    '    public static string GetAumid(IntPtr h) {',
+    '        IS s; if (SHGetPropertyStoreForWindow(h, ref IID_PS, out s) != 0 || s == null) return "";',
+    '        PK k = new PK { f = FMT_AUM, p = 5 }; IntPtr mem = Marshal.AllocCoTaskMem(24);',
+    '        try { for (int i = 0; i < 24; i++) Marshal.WriteByte(mem, i, 0); s.GetValue(ref k, mem); ushort vt = (ushort)Marshal.ReadInt16(mem, 0); IntPtr ptr = Marshal.ReadIntPtr(mem, 8); return vt == 31 && ptr != IntPtr.Zero ? Marshal.PtrToStringUni(ptr) : ""; }',
+    '        catch { return ""; } finally { Marshal.FreeCoTaskMem(mem); }',
+    '    }',
+    '',
+    '    static void SetStr(IS s, uint prop, string val) {',
+    '        PK k = new PK { f = FMT_AUM, p = prop }; PV pv = new PV { vt = 31, ptr = Marshal.StringToCoTaskMemUni(val) };',
+    '        try { s.SetValue(ref k, ref pv); } finally { Marshal.FreeCoTaskMem(pv.ptr); }',
+    '    }',
+    '',
+    '    public static bool EnsureAumid(IntPtr h, string iconPath, string aumid) {',
+    '        if (string.IsNullOrEmpty(aumid) || string.IsNullOrEmpty(iconPath)) return false;',
+    '        IS s; if (SHGetPropertyStoreForWindow(h, ref IID_PS, out s) != 0 || s == null) return false;',
+    '        string cur = GetAumid(h);',
+    '        if (string.Equals(cur, aumid, StringComparison.Ordinal)) return false;',
+    '        // RelaunchIconResource (pid=3) must be set before ID (pid=5) so taskbar group uses our icon',
+    '        SetStr(s, 3, iconPath + ",0");',
+    '        SetStr(s, 5, aumid);',
+    '        s.Commit();',
+    '        return true;',
+    '    }',
     '',
     '    public static bool MatchUserDataDir(string cmd, string dir) {',
     '        if (string.IsNullOrEmpty(cmd) || string.IsNullOrEmpty(dir)) return false;',
@@ -76,7 +112,7 @@ function buildWatcherScript() {
     '            StringBuilder sb = new StringBuilder(256);',
     '            GetClassName(hWnd, sb, 256);',
     '            string cls = sb.ToString();',
-    '            if (cls.StartsWith("Chrome_WidgetWin_")) list.Add(hWnd);',
+    '            if (cls == "Chrome_WidgetWin_1" && (GetStyle(hWnd) & 0x00040000L) != 0) list.Add(hWnd);',
     '            return true;',
     '        };',
     '        EnumWindows(cb, IntPtr.Zero);',
@@ -114,6 +150,7 @@ function buildWatcherScript() {
     '        foreach ($t in $targets) {',
     '            $dir = [string]$t.userDataDir',
     '            $iconPath = [string]$t.iconPath',
+    '            $aumid = [string]$t.aumid',
     '            if (-not $dir -or -not $iconPath) { continue }',
     '            if (-not (Test-Path -LiteralPath $iconPath)) { continue }',
     '            $pids = New-Object \'System.Collections.Generic.HashSet[uint32]\'',
@@ -133,18 +170,21 @@ function buildWatcherScript() {
     '            if ($hBigCache -eq [IntPtr]::Zero -and $hSmallCache -eq [IntPtr]::Zero) { continue }',
     '            $wins = [ChromeIconNative]::FindWindows($pids)',
     '            foreach ($h in $wins) {',
+    '                $aumidChanged = $false',
+    '                if ($aumid) { $aumidChanged = [ChromeIconNative]::EnsureAumid($h, $iconPath, $aumid) }',
     '                $curBig = [ChromeIconNative]::SendMessage($h, $WM_GETICON, [IntPtr]$ICON_BIG, [IntPtr]::Zero)',
     '                $curSmall = [ChromeIconNative]::SendMessage($h, $WM_GETICON, [IntPtr]$ICON_SMALL, [IntPtr]::Zero)',
-    '                if ($hBigCache -ne [IntPtr]::Zero -and $curBig -ne $hBigCache) {',
+    '                if ($hBigCache -ne [IntPtr]::Zero -and ($aumidChanged -or $curBig -ne $hBigCache)) {',
     '                    [void][ChromeIconNative]::SendMessage($h, $WM_SETICON, [IntPtr]$ICON_BIG, $hBigCache)',
     '                }',
-    '                if ($hSmallCache -ne [IntPtr]::Zero -and $curSmall -ne $hSmallCache) {',
+    '                if ($hSmallCache -ne [IntPtr]::Zero -and ($aumidChanged -or $curSmall -ne $hSmallCache)) {',
     '                    [void][ChromeIconNative]::SendMessage($h, $WM_SETICON, [IntPtr]$ICON_SMALL, $hSmallCache)',
     '                }',
+    '                if ($aumidChanged) { [void][ChromeIconNative]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0004 -bor 0x0010 -bor 0x0020) }',
     '            }',
     '        }',
     '    }',
-    '    Start-Sleep -Milliseconds 600',
+    '    Start-Sleep -Milliseconds 350',
     '}',
     ''
   ].join('\r\n');
@@ -171,6 +211,9 @@ function buildFocusScript() {
     '    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
     '    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);',
     '    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);',
+    '    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLong32(IntPtr h, int idx);',
+    '    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLong64(IntPtr h, int idx);',
+    '    static long GetStyle(IntPtr h) { return Environment.Is64BitProcess ? GetWindowLong64(h, -16).ToInt64() : GetWindowLong32(h, -16); }',
     '',
     '    public static bool MatchUserDataDir(string cmd, string dir) {',
     '        if (string.IsNullOrEmpty(cmd) || string.IsNullOrEmpty(dir)) return false;',
@@ -203,7 +246,7 @@ function buildFocusScript() {
     '            if (!pids.Contains(pid)) return true;',
     '            StringBuilder sb = new StringBuilder(256);',
     '            GetClassName(hWnd, sb, 256);',
-    '            if (sb.ToString().StartsWith("Chrome_WidgetWin_")) list.Add(hWnd);',
+    '            if (sb.ToString() == "Chrome_WidgetWin_1" && (GetStyle(hWnd) & 0x00040000L) != 0) list.Add(hWnd);',
     '            return true;',
     '        };',
     '        EnumWindows(cb, IntPtr.Zero);',
@@ -286,7 +329,8 @@ class ChromeIconManager {
   _writeState() {
     const targets = [...this.targets.keys()].map((userDataDir) => ({
       userDataDir,
-      iconPath: this.targets.get(userDataDir)
+      iconPath: this.targets.get(userDataDir),
+      aumid: computeEnvAumid(userDataDir)
     }));
     fs.mkdirSync(this.runtimeDir, { recursive: true });
     const payload = JSON.stringify({ heartbeat: Date.now(), targets });
@@ -446,6 +490,31 @@ class ChromeIconManager {
     });
 
     return { child, browserPidPromise, removeArgsFile };
+  }
+
+  /**
+   * 向指定浏览器主进程 PID 的所有主窗口发送 WM_CLOSE（优雅退出，先落盘书签/偏好），
+   * 再同步等待 graceMs，给 Chrome 正常关闭的时间。只作用于调用方给出的 PID 窗口。
+   */
+  requestGracefulClose(browserPids, graceMs) {
+    if (process.platform !== 'win32') return false;
+    const pids = (browserPids || []).map(n => parseInt(n, 10)).filter(n => n > 0);
+    if (!pids.length) return false;
+    try {
+      const exe = this.ensureLauncherHelper();
+      execFileSync(exe, ['--close-pids', pids.join(',')], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+      this._sleepSync(graceMs || 1500);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  _sleepSync(ms) {
+    try {
+      const sab = new SharedArrayBuffer(4);
+      Atomics.wait(new Int32Array(sab), 0, 0, Math.max(0, ms));
+    } catch (e) {}
   }
 
   /** 聚焦指定 userDataDir 的原生 Chrome 窗口 */

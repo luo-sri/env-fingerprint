@@ -1,6 +1,6 @@
 # 指纹环境浏览器
 
-![version](https://img.shields.io/badge/version-2.7.0-blue)
+![version](https://img.shields.io/badge/version-2.8.0-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![browser](https://img.shields.io/badge/browser-Google%20Chrome-4285F4)
 ![kernel](https://img.shields.io/badge/mihomo-内置代理内核-FF6B35)
@@ -55,7 +55,8 @@
 
 - **一个环境 = 一个原生 Google Chrome 实例**：直接启动本机安装的 Google Chrome，使用完整原生界面与全部原生能力（多标签页、多窗口、书签栏、扩展管理、下载管理、密码管理、开发者工具与全部系统快捷键），不套用自绘浏览器外壳。
 - **进程与数据强隔离**：每个环境使用独立的 `--user-data-dir`（`chrome-profiles/<环境ID>`）与独立进程，Cookie、缓存、LocalStorage、书签、扩展与登录态互不共享。不同环境可同时运行并互不影响，删除环境时自动关闭对应 Chrome 进程并清理其数据目录。
-- **独立任务栏图标（零闪现）**：环境浏览器窗口在 Windows 任务栏显示本应用图标。启动时先以隐藏状态创建主窗口、写入应用图标后再显示，从任务栏按钮出现的第一帧起就是应用图标，不会先闪现 Chrome 图标；仅作用于对应环境实例窗口，不影响日常 Chrome。
+- **独立任务栏图标（零闪现 + 跨身份持久保持）**：环境浏览器窗口在 Windows 任务栏显示本应用图标。启动时先以隐藏状态创建主窗口、写入应用图标后再显示；同时为每个环境窗口写入独立的 AppUserModelID 与 RelaunchIconResource 并由后台守护持续巡检。后续手动登录账号、打开访客窗口或切换个人资料窗口时，任务栏仍保持本应用图标并独立分组，不回落为原生 Chrome 图标，也不影响日常 Chrome。
+- **默认免登录收藏与书签栏展开**：默认使用免登录的本地 `Default` Profile（无需登录 Google 账号即可直接用星标收藏网站与本地功能），自动展开书签栏，首次收藏默认落入「书签栏」目录；同时抑制 Chrome 工具栏「登录 Chrome？」等登录推广提示，用户仍可自主选择手动登录。
 - **自动打开 IP 检测首页**：启动后自动打开内置的 IP 与指纹检测页（本地回环 HTTP 服务提供，绕过代理直连，确保面板自身始终可达）；环境已在运行时再次点击「启动」会将该窗口聚焦到前台，不重复创建进程。
 
 ### 指纹伪装与注入
@@ -90,20 +91,22 @@
 
 ### 下载安装包
 
-前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v2.7.0`）：
+前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v2.8.0`）：
 
 | Release 附件（英文文件名） | 本地构建产物（中文文件名） | 说明 |
 |---|---|---|
-| `browser-env-fingerprint-Setup-2.7.0.exe` | `指纹环境浏览器-安装包-2.7.0.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
-| `browser-env-fingerprint-Portable-2.7.0.exe` | `指纹环境浏览器-便携版-2.7.0.exe` | 免安装便携版，双击直接运行 |
+| `browser-env-fingerprint-Setup-2.8.0.exe` | `指纹环境浏览器-安装包-2.8.0.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
+| `browser-env-fingerprint-Portable-2.8.0.exe` | `指纹环境浏览器-便携版-2.8.0.exe` | 免安装便携版，双击直接运行 |
 
 > Release 附件统一使用英文文件名（避免平台对非 ASCII 字符的清洗），本地中文名仅供辨认，两者内容一致。
 
 ### 权限与 SmartScreen 说明
 
-1. **免 UAC 提权**：安装与覆盖升级以当前普通用户权限执行，不弹出管理员提权窗口。
-2. **代码签名说明**：项目未购买商业 OV/EV 代码签名证书。通过浏览器首次下载安装包时，Windows SmartScreen 可能显示未知发布者提示，点击「更多信息」→「仍要运行」即可；每个 Release 均附带 SHA-256 哈希供核对（PowerShell 执行 `Get-FileHash <文件> -Algorithm SHA256`）。
-3. **应用内更新**：安装版与便携版支持标题栏版本徽章检查 GitHub Release 更新并自动下载升级，升级过程保留本地配置。
+1. **免 UAC 提权**：安装与覆盖升级以当前普通用户权限执行（主程序、安装包、便携版内嵌清单均为 `asInvoker`），不弹出管理员提权窗口。
+2. **关于 SmartScreen 的真实边界**：当前版本未配置付费/受信任代码签名证书，安装包**未做 Authenticode 数字签名**，因此首次从浏览器下载时 Windows SmartScreen 仍可能提示「Windows 已保护你的电脑（未知发布者）」。微软自 2024 年起 OV 与 EV 证书均已无即时信誉豁免，即使购买证书，信誉也需随下载量逐步积累；Azure Artifact Signing 个人版仅限美/加身份。本项目不使用自签名证书冒充受信签名，也不修改下载标记或引导关闭安全软件。
+3. **安全核对与放行**：每个 Release 均公布真实计算并核对过的 SHA-256。下载后可在 PowerShell 执行 `Get-FileHash <文件> -Algorithm SHA256` 核对一致，确认文件完整无误后再点击「更多信息」→「仍要运行」。若设备启用了 Windows 11 **Smart App Control（智能应用控制）**，未签名且无信誉的程序可能被直接拦截，需在「Windows 安全中心 → 应用和浏览器控制」中了解该设置（建议谨慎调整系统安全策略）。详见 [Microsoft 关于 SmartScreen 的说明](https://learn.microsoft.com/en-us/windows/apps/smartscreen/overview)。
+4. **已内置代码签名就绪流水线**：`npm run build:win` 已接入条件签名构建包装脚本，维护者一旦配置受信任证书（`CSC_LINK` / 证书库指纹 / Azure Artifact Signing），会自动开启强制签名、SHA-256 与 RFC 3161 时间戳，并可用 `npm run verify:win-artifacts -- --expect signed` 自动核验发布产物；详见 [发布流程](docs/RELEASE.md)。
+5. **应用内更新**：安装版与便携版支持标题栏版本徽章检查 GitHub Release 更新并自动下载升级，升级过程保留本地配置。
 
 ### 从源码运行
 
@@ -220,6 +223,18 @@ Chrome 的 `--proxy-server` 参数不支持内嵌账号密码。应用对带认�
 公开免费代理大多仅在国内可达性较好、海外出口受限或大量 IP 已被风控。环境检测页会单独展示连通性测试（含 Bing、Cloudflare、Microsoft 基础参考站点与海外目标站点）；需要稳定访问海外站点时，请在「IP 代理池 → 导入订阅」导入你自己的海外代理订阅。项目拒绝出口 IP 等于本机 IP 的直连型节点。
 </details>
 
+<details>
+<summary><b>收藏网站需要登录浏览器账号或切换访客身份吗？切换后任务栏图标会变吗？</b></summary>
+
+不需要。环境默认使用未登录 Google 账号的本地 `Default` Profile，工具栏星标可直接收藏网站（无需开启 `--guest`；Chrome 真正的访客模式反而没有工具栏星标且书签不持久）。书签栏默认展开，收藏默认进入书签栏；若手动切换访客窗口、登录账号或打开其他个人资料窗口，任务栏仍保持本应用图标并独立分组。
+</details>
+
+<details>
+<summary><b>从 GitHub 下载安装包提示 Windows SmartScreen「Windows 已保护你的电脑」怎么办？</b></summary>
+
+当前发布包未购买商业代码签名证书，无 Authenticode 数字签名，Windows 对低下载量或无签名文件的信誉策略会导致该提示。自 2024 年起 OV/EV 证书也无即时信誉豁免。请先按「权限与 SmartScreen 说明」中的 SHA-256 核对文件完整性，确认无误后点击「更多信息」→「仍要运行」；若电脑开启了 Smart App Control，未签名文件可能被直接硬拦截。
+</details>
+
 ---
 
 ## 文档与二次开发
@@ -238,11 +253,13 @@ Chrome 的 `--proxy-server` 参数不支持内嵌账号密码。应用对带认�
 常用开发命令：
 
 ```bash
-npm test                     # 单元测试（全部通过为 115 项）
+npm test                     # 单元测试（当前 128 项全部通过）
 npm run check:release-notes  # 校验 Release 说明格式与敏感信息红线
 npm run test:chrome-e2e      # 原生 Chrome 组件级端到端测试（真实启动 Chrome）
+npm run test:identity-e2e    # 免登录默认身份、书签收藏与跨身份任务栏图标持久化端到端测试
 npm run test:ipc-e2e         # 控制器整机 IPC 端到端测试（真实 Electron + Chrome）
-npm run build:win            # 打包 NSIS 安装包与便携版到 dist/
+npm run build:win            # 条件签名打包 NSIS 安装包与便携版到 dist/
+npm run verify:win-artifacts # 校验产物元数据、asInvoker、SHA-256 与签名状态一致性
 ```
 
 ---
@@ -260,4 +277,4 @@ npm run build:win            # 打包 NSIS 安装包与便携版到 dist/
 
 ## License
 
-[MIT](LICENSE) © 2026 Browser Env Fingerprint Plugin contributors
+[MIT](LICENSE) © 2026 luo-sri

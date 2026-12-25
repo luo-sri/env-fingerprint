@@ -53,11 +53,23 @@ npm run test:sources     # 需要网络
 
 全绿再继续。
 
-### 1.3 打包
+### 1.3 打包与签名（条件签名流水线）
 
 ```bash
 npm run build:win
+npm run verify:win-artifacts            # 自动按实际签名/未签名一致性校验元数据、asInvoker、SHA-256
 ```
+
+`npm run build:win` 已改为调用 `scripts/build-win.js`（electron-builder 编程式包装器）：
+
+- **无签名凭据时**：正常执行未签名构建并保留图标/版本元数据（`signAndEditExecutable: true`），控制台明确警告 SmartScreen 风险；`win.signExts` 默认含 `"!mihomo.exe"`（不给上游 mihomo 二进制附加签名）。
+- **有受信任传统代码签名证书时**（任选其一）：
+  - 环境变量 `WIN_CSC_LINK` 或 `CSC_LINK`（PFX 路径或 https 地址）+ `WIN_CSC_KEY_PASSWORD` / `CSC_KEY_PASSWORD`；
+  - 或 `npm run build:win -- --certificate-file <pfx路径>`（或 `--certificate-sha1 <证书库指纹>` / `--certificate-subject <Subject>`）。
+  - 自动设置 `forceCodeSigning: true`（签不上直接构建失败，绝不静默降级为未签名）、`signingHashAlgorithms: ['sha256']` 与 RFC 3161 时间戳（默认 `http://timestamp.digicert.com`，可用 `--tsa-url` 覆盖）。
+  - 构建后用 `npm run verify:win-artifacts -- --expect signed --publisher-substr "证书CN或组织名"` 校验主程序、安装包、便携版三者签名状态均为 `Valid` 且带时间戳。
+- **Azure Artifact Signing（Trusted Signing）**：四个参数必须同时提供（CLI 或环境变量 `AZURE_SIGN_ENDPOINT`、`AZURE_CODE_SIGNING_ACCOUNT_NAME`、`AZURE_CERTIFICATE_PROFILE_NAME`、`AZURE_PUBLISHER_NAME`），并配置 Entra 凭据 `AZURE_TENANT_ID` / `AZURE_CLIENT_ID` / `AZURE_CLIENT_SECRET`（或默认凭据链）；与 `signtoolOptions` 互斥，仅传其一。注意：个人 Public Trust 证书仅限美国/加拿大身份，中国大陆个人不可用；Azure 签名同样需要下载量积累信誉。
+- **CI/正式发布强制签名保护**：设置 `--require-signed` 或环境变量 `REQUIRE_CODE_SIGNING=1` 后，若无任何凭据会直接报错退出，防止误发未签名包。`npm run build:dir` 仍用于仅产出 `win-unpacked` 目录。
 
 产物（`dist/`，本地产物保留中文名便于辨别）：
 
@@ -65,7 +77,9 @@ npm run build:win
 |---|---|
 | `指纹环境浏览器-安装包-x.y.z.exe` | NSIS 安装包（可选安装目录、建桌面/开始菜单快捷方式、免 UAC、带自定义卸载选择页） |
 | `指纹环境浏览器-便携版-x.y.z.exe` | 便携版，双击即用（免 UAC） |
-| `win-unpacked/` | 解包目录，用于排查"打包后才出现"的问题 |
+| `win-unpacked/` | 解包目录，用于排查"打包后才出现"的问题（包装脚本会先把旧目录改名挪开并对并发杀软扫描锁做退避重试） |
+
+> **SmartScreen 合规边界（不可违背）**：不使用自签名证书冒充受信签名，不用 `Unblock-File`/修改 MOTW/关闭 Defender 或 Smart App Control 等方式绕过 Windows 安全机制。无受信证书时，安装包无法保证零 SmartScreen 弹窗，发布说明与 README 必须如实写明，并提供真实 SHA-256 供用户核对。元数据一致性（`author.name` 统一为发布者、`description` 精简、`OriginalFilename`/`FileDescription` 正常）有助于减少「未知/乱码发布者信息」的观感，但不能替代数字签名信誉。
 
 ### 1.4 冒烟测试（必做）
 
@@ -128,11 +142,11 @@ Release 标题保持简洁：`vX.Y.Z`（或 `vX.Y.Z — 指纹环境浏览器`�
 1. `## 新增功能`：新增了哪些功能（没有实质内容时整段省略，不写「无」凑数）；
 2. `## 优化与改善`：交互、性能、稳定性、兼容性、界面体验等做了什么优化与改善；
 3. `## 已知问题修复`：修复了哪些已知问题（只写问题现象与修复结果）；
-4. `## 下载与安装`：英文附件名（Setup / Portable）、系统要求、覆盖升级与数据保留说明、SmartScreen「更多信息 → 仍要运行」提示；如有真实核对过的 SHA-256 则附上代码块（可用 `Get-FileHash <file> -Algorithm SHA256` 计算）。
+4. `## 下载与安装`：英文附件名（Setup / Portable）、系统要求、覆盖升级与数据保留说明、按真实签名状态撰写的 SmartScreen 客观提示（含 SHA-256 核对与 Smart App Control 边界说明，不得承诺未签名可免弹窗）；如有真实核对过的 SHA-256 则附上代码块（可用 `Get-FileHash <file> -Algorithm SHA256` 或 `npm run verify:win-artifacts` 计算）。
 
 **明确禁止写入的内容**：
 
-- 需求来源、用户原话、「用户要求」「老板要求」等内部称呼；
+- 需求来源、用户原话、「用户要求」「内部人员要求」等内部称呼；
 - 需求条目编号复述（如「需求13」「需求 7」）、「N 项反馈专项修复」表格或问题清单复盘；
 - AI 对话或提示词痕迹（如「需求理解 → 根因定位 → 方案与可行性推理」「prompt」）；
 - 根因排查过程、代码级调试日记、沙箱/测试环境踩坑备忘（这类内容放内部开发记录，不进公开 Release）；
@@ -166,7 +180,7 @@ node scripts/check-release-notes.js docs/RELEASE_NOTES_x.y.z.md
 - [ ] 三处版本号一致
 - [ ] 测试全绿（unit / relay / egress / sources）
 - [ ] `docs/PROJECT_CHANGELOG.md` 已记录本次版本变更
-- [ ] `npm run build:win` 成功
+- [ ] `npm run build:win` 成功，且 `npm run verify:win-artifacts` 通过（未签名发布核对 `--expect unsigned`，配置证书后核对 `--expect signed`）
 - [ ] 安装包冒烟测试通过（免 UAC、覆盖升级保留配置、默认卸载保留个人数据）
 - [ ] `docs/RELEASE_NOTES_<version>.md` 按「新增功能 / 优化与改善 / 已知问题修复 / 下载与安装」结构编写，且 `node scripts/check-release-notes.js` 退出码为 0
 - [ ] Release 标题简洁（仅版本号），附件已重命名为标准英文名并上传

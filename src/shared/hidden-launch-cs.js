@@ -1,20 +1,14 @@
 /**
- * hidden-launch-cs.js — 原生 Chrome「隐藏窗口预置图标后再显示」微型启动器的 C# 源码
+ * hidden-launch-cs.js — 原生 Chrome「隐藏窗口预置图标与任务栏身份后再显示」启动器 C# 源码
  *
- * 背景：Chrome 首窗口若在创建时即可见，任务栏按钮会先按 Chrome 默认图标绘制，
- * 事后再发送 WM_SETICON 替换会出现「先闪一下 Chrome 图标再变应用图标」。
+ * 原理：
+ *   1. CreateProcessW + STARTUPINFO(wShowWindow = SW_HIDE) 让 Chrome 首窗口隐藏创建；
+ *   2. 在隐藏期间写入窗口级 AppUserModelID + RelaunchIconResource 并发送 WM_SETICON；
+ *   3. 再 ShowWindow 显示，使任务栏按钮首次创建即使用应用图标和独立分组，不与原生 Chrome 固定图标合并；
+ *   4. 首 15 秒内持续巡检后续新窗口，并等待 Chrome 主进程退出后才退出（Node child exit 与浏览器同步）；
+ *   5. 支持 `--close-pids <pid1,pid2>` 模式向主窗口发送 WM_CLOSE，实现优雅退出以落盘书签与配置。
  *
- * 原理（确定性保证，无竞态）：
- *   1. 通过 CreateProcessW + STARTUPINFO.dwFlags = STARTF_USESHOWWINDOW 且 wShowWindow = SW_HIDE(0)
- *      启动 Chrome，使其首个主窗口创建出来就是隐藏状态（不显示、不生成任务栏按钮）；
- *   2. 轮询找到属于该浏览器 PID 且带 WS_THICKFRAME 的 Chrome_WidgetWin_1 主窗口，
- *      在窗口仍然隐藏时先发送 WM_SETICON（ICON_BIG / ICON_SMALL）设为应用图标；
- *   3. 图标设置完成后再调用 ShowWindow(SW_SHOWNORMAL) 显示窗口并置前——
- *      任务栏按钮第一次被创建时窗口图标已经是应用图标；
- *   4. 通过 WaitForSingleObject 等待浏览器主进程句柄退出后才退出启动器，
- *      使调用方（Node spawn 的 child）的 exit 事件与真实 Chrome 生命周期一致。
- *
- * 该源码保持纯 ASCII，首次运行由 chrome-icon.js 在 dataDir/runtime/ 编译缓存一次（使用系统自带 .NET Framework C# 编译器，零外部依赖）。
+ * 纯 ASCII 源码，运行期由系统自带 .NET Framework Add-Type 编译缓存，零外部依赖。
  */
 'use strict';
 
@@ -24,6 +18,7 @@ function buildHiddenLauncherCSharp() {
     'using System.Collections.Generic;',
     'using System.IO;',
     'using System.Runtime.InteropServices;',
+    'using System.Security.Cryptography;',
     'using System.Text;',
     'using System.Threading;',
     '',
@@ -47,12 +42,20 @@ function buildHiddenLauncherCSharp() {
     '    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
     '    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);',
     '    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);',
+    '    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);',
     '    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
-    '    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);',
     '    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);',
     '    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong32(IntPtr hWnd, int nIndex);',
     '    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);',
     '    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadImageW(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);',
+    '    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);',
+    '    [StructLayout(LayoutKind.Sequential)] struct PK { public Guid f; public uint p; }',
+    '    [StructLayout(LayoutKind.Explicit)] struct PV { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr ptr; }',
+    '    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+    '    interface IS { int GetCount(out uint n); int GetAt(uint i, out PK k); int GetValue(ref PK k, IntPtr pv); int SetValue(ref PK k, ref PV v); int Commit(); }',
+    '    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr h, ref Guid iid, out IS s);',
+    '    static Guid IID_PS = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");',
+    '    static Guid FMT_AUM = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");',
     '    static long GetStyle(IntPtr h) { return Environment.Is64BitProcess ? GetWindowLongPtr64(h, -16).ToInt64() : GetWindowLong32(h, -16); }',
     '',
     '    const uint STARTF_USESHOWWINDOW = 0x00000001;',
@@ -60,6 +63,7 @@ function buildHiddenLauncherCSharp() {
     '    const uint IMAGE_ICON = 1;',
     '    const uint LR_LOADFROMFILE = 0x10;',
     '    const uint WM_SETICON = 0x80;',
+    '    const uint WM_CLOSE = 0x10;',
     '    const long WS_THICKFRAME = 0x00040000L;',
     '',
     '    static string QuoteArg(string a) {',
@@ -87,7 +91,58 @@ function buildHiddenLauncherCSharp() {
     '        return list;',
     '    }',
     '',
+    '    static string GetAumid(IS s) {',
+    '        PK k = new PK { f = FMT_AUM, p = 5 }; IntPtr mem = Marshal.AllocCoTaskMem(24);',
+    '        try { for (int i = 0; i < 24; i++) Marshal.WriteByte(mem, i, 0); s.GetValue(ref k, mem); ushort vt = (ushort)Marshal.ReadInt16(mem, 0); IntPtr ptr = Marshal.ReadIntPtr(mem, 8); return vt == 31 && ptr != IntPtr.Zero ? Marshal.PtrToStringUni(ptr) : ""; }',
+    '        catch { return ""; } finally { Marshal.FreeCoTaskMem(mem); }',
+    '    }',
+    '    static void SetStr(IS s, uint prop, string val) {',
+    '        PK k = new PK { f = FMT_AUM, p = prop }; PV pv = new PV { vt = 31, ptr = Marshal.StringToCoTaskMemUni(val) };',
+    '        try { s.SetValue(ref k, ref pv); } finally { Marshal.FreeCoTaskMem(pv.ptr); }',
+    '    }',
+    '    static void EnsureTaskbarIdentity(IntPtr h, string iconPath, string aumid) {',
+    '        if (string.IsNullOrEmpty(iconPath) || string.IsNullOrEmpty(aumid)) return;',
+    '        try {',
+    '            IS s; if (SHGetPropertyStoreForWindow(h, ref IID_PS, out s) != 0 || s == null) return;',
+    '            if (string.Equals(GetAumid(s), aumid, StringComparison.Ordinal)) return;',
+    '            SetStr(s, 3, iconPath + ",0");',
+    '            SetStr(s, 5, aumid);',
+    '            s.Commit();',
+    '            SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);',
+    '        } catch { }',
+    '    }',
+    '',
+    '    static string ComputeAumid(string[] lines) {',
+    '        string dir = "";',
+    '        const string flag = "--user-data-dir=";',
+    '        foreach (string raw in lines) {',
+    '            string t = (raw ?? "").Trim();',
+    '            if (t.StartsWith(flag, StringComparison.OrdinalIgnoreCase)) { dir = t.Substring(flag.Length).Trim(\'"\'); break; }',
+    '        }',
+    '        string norm = string.IsNullOrEmpty(dir) ? "default" : dir.Replace(\'/\', \'\\\\\').TrimEnd(\'\\\\\').ToLowerInvariant();',
+    '        using (SHA256 sha = SHA256.Create()) {',
+    '            byte[] hb = sha.ComputeHash(Encoding.UTF8.GetBytes(norm));',
+    '            StringBuilder sb = new StringBuilder("MirageBrowser.Env.");',
+    '            for (int i = 0; i < 8; i++) sb.Append(hb[i].ToString("x2"));',
+    '            return sb.ToString();',
+    '        }',
+    '    }',
+    '',
+    '    static void ClosePids(string csv) {',
+    '        var pids = new HashSet<uint>();',
+    '        foreach (string part in (csv ?? "").Split(\',\')) { uint v; if (uint.TryParse(part.Trim(), out v) && v > 0) pids.Add(v); }',
+    '        if (pids.Count == 0) return;',
+    '        EnumWindows((h, l) => {',
+    '            uint wp; GetWindowThreadProcessId(h, out wp);',
+    '            if (!pids.Contains(wp) || !IsWindowVisible(h)) return true;',
+    '            var cn = new StringBuilder(256); GetClassNameW(h, cn, 256);',
+    '            if (cn.ToString() == "Chrome_WidgetWin_1" && (GetStyle(h) & WS_THICKFRAME) != 0) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);',
+    '            return true;',
+    '        }, IntPtr.Zero);',
+    '    }',
+    '',
     '    public static void Main(string[] args) {',
+    '        if (args != null && args.Length >= 2 && args[0] == "--close-pids") { ClosePids(args[1]); Environment.Exit(0); return; }',
     '        if (args == null || args.Length < 3) { Console.WriteLine("USAGE_FAIL"); Environment.Exit(1); }',
     '        Environment.Exit(Run(args[0], args[1], args[2]));',
     '    }',
@@ -96,6 +151,7 @@ function buildHiddenLauncherCSharp() {
     '        IntPtr hBig = LoadImageW(IntPtr.Zero, iconPath, IMAGE_ICON, 32, 32, LR_LOADFROMFILE);',
     '        IntPtr hSmall = LoadImageW(IntPtr.Zero, iconPath, IMAGE_ICON, 16, 16, LR_LOADFROMFILE);',
     '        var lines = File.ReadAllLines(argsFile, Encoding.UTF8);',
+    '        string aumid = ComputeAumid(lines);',
     '        var cmd = new StringBuilder(QuoteArg(chromePath));',
     '        foreach (var raw in lines) { var t = raw.TrimEnd(\'\\r\', \'\\n\'); if (t.Length > 0) cmd.Append(\' \').Append(QuoteArg(t)); }',
     '',
@@ -112,17 +168,19 @@ function buildHiddenLauncherCSharp() {
     '        try { Console.Out.Flush(); } catch (Exception) { }',
     '',
     '        var shown = new HashSet<IntPtr>();',
+    '        bool reported = false;',
     '        long deadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 15000;',
     '        while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < deadline) {',
     '            var frames = FindMainFrames(pi.dwProcessId);',
     '            foreach (var h in frames) {',
+    '                EnsureTaskbarIdentity(h, iconPath, aumid);',
     '                if (hBig != IntPtr.Zero) SendMessage(h, WM_SETICON, new IntPtr(1), hBig);',
     '                if (hSmall != IntPtr.Zero) SendMessage(h, WM_SETICON, new IntPtr(0), hSmall);',
     '                if (!IsWindowVisible(h)) { ShowWindow(h, 1); }',
     '                shown.Add(h);',
     '            }',
-    '            if (shown.Count > 0) { Console.WriteLine("SHOWN_OK count=" + shown.Count); try { Console.Out.Flush(); } catch (Exception) { } break; }',
-    '            Thread.Sleep(5);',
+    '            if (shown.Count > 0 && !reported) { reported = true; Console.WriteLine("SHOWN_OK count=" + shown.Count); try { Console.Out.Flush(); } catch (Exception) { } }',
+    '            Thread.Sleep(25);',
     '        }',
     '        WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);',
     '        CloseHandle(pi.hProcess);',

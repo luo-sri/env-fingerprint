@@ -126,3 +126,78 @@ test('检测页面板：快捷导航保留两个指定入口，连通性测试�
     assert.ok(html.includes("name: '" + s + "'"), '连通性测试新增常用参考站点 ' + s);
   }
 });
+
+test('本地免登录默认身份：书签栏默认展开、抑制登录推广且保留用户手动登录能力与既有配置', () => {
+  const { ensureChromeProfileDefaults, computeBookmarkChecksum, computeEnvAumid } = require('../../src/controller/chrome-profile-prefs.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirage-prefs-unit-'));
+  try {
+    const defaultDir = path.join(tmp, 'Default');
+    fs.mkdirSync(defaultDir, { recursive: true });
+    fs.writeFileSync(path.join(defaultDir, 'Preferences'), JSON.stringify({
+      session: { restore_on_startup: 4 },
+      signin: { BookmarkSignInPromoShownCount: 3 }
+    }), 'utf8');
+
+    const r1 = ensureChromeProfileDefaults(tmp);
+    assert.strictEqual(r1.preferencesUpdated, true);
+    const prefs = JSON.parse(fs.readFileSync(path.join(defaultDir, 'Preferences'), 'utf8'));
+    assert.strictEqual(prefs.bookmark_bar.show_on_all_tabs, true, '默认展开书签栏');
+    assert.ok(prefs.signin.BookmarkSignInPromoShownCount >= 100, '提高收藏登录推广展示计数');
+    assert.strictEqual(prefs.session.restore_on_startup, 4, '保留用户已有 Preferences 字段');
+    assert.notStrictEqual(prefs.signin.allowed, false, '不得禁止用户后续手动登录账号');
+
+    const bmPath = path.join(defaultDir, 'Bookmarks');
+    const bm = JSON.parse(fs.readFileSync(bmPath, 'utf8'));
+    assert.strictEqual(bm.version, 1);
+    assert.ok(bm.roots.bookmark_bar && bm.roots.other && bm.roots.synced, '三根目录结构完整');
+    assert.strictEqual(bm.checksum, computeBookmarkChecksum(bm.roots), 'MD5 校验和与书签内容一致');
+    assert.ok(BigInt(bm.roots.bookmark_bar.date_modified) > BigInt(bm.roots.other.date_modified), '空书签模型让星标默认落入书签栏');
+
+    // 用户收藏后再次启动：不覆盖已有书签、不破坏用户目录
+    bm.roots.bookmark_bar.children.push({ id: '9', guid: require('crypto').randomUUID(), name: 'Mine', type: 'url', url: 'https://example.com/' });
+    bm.roots.bookmark_bar.date_modified = String(BigInt(bm.roots.bookmark_bar.date_modified) + 1000n);
+    bm.checksum = computeBookmarkChecksum(bm.roots);
+    fs.writeFileSync(bmPath, JSON.stringify(bm), 'utf8');
+    ensureChromeProfileDefaults(tmp);
+    const bm2 = JSON.parse(fs.readFileSync(bmPath, 'utf8'));
+    assert.strictEqual(bm2.roots.bookmark_bar.children.length, 1, '已有收藏不被覆盖');
+
+    const a1 = computeEnvAumid(tmp);
+    assert.ok(/^MirageBrowser\.Env\.[0-9a-f]{16}$/.test(a1));
+    assert.strictEqual(computeEnvAumid(tmp + path.sep), a1, '尾部分隔符不影响 AUMID');
+    assert.notStrictEqual(computeEnvAumid(tmp + '-other'), a1, '不同环境 AUMID 隔离');
+
+    const launcherSrc = read('src/controller/chrome-launcher.js');
+    assert.ok(launcherSrc.includes("'--profile-directory=Default'") && launcherSrc.includes("'--disable-signin-promo-on-avatar-pill-for-testing'"), '默认 Default 本地资料且关闭头像登录推广');
+    assert.ok(!launcherSrc.includes("'--guest'") && !launcherSrc.includes("'--incognito',\n      '--guest'"), '默认不加 --guest（Guest 模式无书签星标）');
+    assert.ok(launcherSrc.indexOf('this._killStaleProfileChrome(dataRoot, profile.id)') < launcherSrc.indexOf('ensureChromeProfileDefaults(dataRoot)'), '先清理残留进程再写 Preferences 防覆盖竞争');
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  }
+});
+
+test('任务栏图标跨身份/窗口保持：watcher 与隐藏启动器同时守护显式 AUMID、RelaunchIconResource 与 WM_SETICON，支持 WM_CLOSE 优雅退出', () => {
+  const { buildHiddenLauncherCSharp } = require('../../src/shared/hidden-launch-cs.js');
+  const ws = buildWatcherScript();
+  assert.ok(/^[\x00-\x7F]*$/.test(ws), 'watcher 仍保持纯 ASCII');
+  assert.ok(ws.includes('SHGetPropertyStoreForWindow') && ws.includes('EnsureAumid'), 'watcher 使用窗口 PropertyStore 守护 AUMID');
+  assert.ok(ws.includes('SetStr(s, 3, iconPath + ",0")') && ws.includes('SetStr(s, 5, aumid)'), '先写 RelaunchIconResource(pid=3) 再写 AUMID(pid=5)');
+  assert.ok(ws.includes('0x00040000L'), 'watcher 只匹配带 WS_THICKFRAME 的主窗口，避免给气泡窗口设任务栏身份');
+
+  const cs = buildHiddenLauncherCSharp();
+  assert.ok(/^[\x00-\x7F]*$/.test(cs), 'C# 源码纯 ASCII');
+  assert.ok(cs.includes('EnsureTaskbarIdentity(h, iconPath, aumid)') && cs.includes('SetStr(s, 3, iconPath + ",0")'), '隐藏启动器在显示前写入 AUMID 与图标资源');
+  assert.ok(cs.includes('--close-pids') && cs.includes('PostMessage(h, WM_CLOSE'), '支持 WM_CLOSE 优雅关闭落盘书签');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirage-aumid-state-'));
+  try {
+    const m = new ChromeIconManager({ dataDir: tmp });
+    const udd = path.join(tmp, 'chrome-profiles', 'p1');
+    m.targets.set(udd, path.join(tmp, 'icon.ico'));
+    m._writeState();
+    const parsed = JSON.parse(fs.readFileSync(m.statePath, 'utf8'));
+    assert.ok(parsed.targets[0].aumid && parsed.targets[0].aumid.startsWith('MirageBrowser.Env.'), '状态文件下发每个环境的 AUMID');
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  }
+});

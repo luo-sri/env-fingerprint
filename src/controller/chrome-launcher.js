@@ -12,6 +12,7 @@ const path = require('path');
 const net = require('net');
 const http = require('http');
 const { ChromeIconManager } = require('./chrome-icon');
+const { ensureChromeProfileDefaults } = require('./chrome-profile-prefs');
 
 // ---- Chrome 路径定位（只找 Google Chrome，避免误用 Edge 冒充 Chrome）----
 function findChrome() {
@@ -265,12 +266,21 @@ class ChromeLauncher {
     // 把命令行转交给旧进程导致新 --proxy-server 参数失效。
     await this._killStaleProfileChrome(dataRoot, profile.id);
 
+    // 默认本地免登录身份：展开书签栏、抑制登录推广、初始收藏默认落书签栏（不影响用户后续手动登录/切访客）
+    try {
+      ensureChromeProfileDefaults(dataRoot);
+    } catch (e) {
+      this.logger.warn('预置本地 Profile 默认配置失败（不影响启动）', { err: String(e && e.message || e) });
+    }
+
     const args = [
       `--user-data-dir=${dataRoot}`,
       `--remote-debugging-port=${port}`,
+      '--profile-directory=Default',
       '--no-first-run',
       '--disable-first-run',
       '--no-default-browser-check',
+      '--disable-signin-promo-on-avatar-pill-for-testing',
       '--disable-default-apps',
       '--hide-crash-restore-bubble',
       '--disable-session-crashed-bubble',
@@ -439,6 +449,11 @@ class ChromeLauncher {
     inst.closing = true;
     if (this.instances.get(profileId) === inst) this.instances.delete(profileId);
 
+    // 先优雅关闭让书签/偏好落盘，再对仍在运行的精确 user-data-dir 进程兜底清理
+    try {
+      this.iconManager.requestGracefulClose([inst.browserPid, inst.pid], 1500);
+    } catch (e) {}
+
     const killPids = new Set([inst.browserPid, inst.pid, inst.process && inst.process.pid, inst.helperPid].filter(p => p && p > 0));
     for (const p of killPids) {
       try {
@@ -458,10 +473,33 @@ class ChromeLauncher {
     return true;
   }
 
-  /** 关闭所有 Chrome 实例并停止图标 watcher */
+  /** 关闭所有 Chrome 实例并停止图标 watcher（批量先发 WM_CLOSE，只等一次优雅退出窗口期） */
   closeAll() {
-    for (const id of [...this.instances.keys()]) {
-      try { this.close(id); } catch (e) {}
+    const entries = [...this.instances.entries()];
+    if (!entries.length) {
+      try { this.iconManager.stop(); } catch (e) {}
+      return;
+    }
+    const allPids = [];
+    for (const [, inst] of entries) {
+      if (!inst || inst.closing) continue;
+      inst.closing = true;
+      if (inst.browserPid) allPids.push(inst.browserPid);
+      if (inst.pid) allPids.push(inst.pid);
+    }
+    try { this.iconManager.requestGracefulClose(allPids, 1500); } catch (e) {}
+    for (const [id, inst] of entries) {
+      this.instances.delete(id);
+      const killPids = new Set([inst.browserPid, inst.pid, inst.process && inst.process.pid, inst.helperPid].filter(p => p && p > 0));
+      for (const p of killPids) {
+        try { execFileSync('taskkill.exe', ['/PID', String(p), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 8000 }); } catch (e) {}
+      }
+      try { killProcessesForUserDataDir(inst.userDataDir, 10000); } catch (e) {}
+      try { this.iconManager.removeTarget(inst.userDataDir); } catch (e) {}
+      if (inst.ephemeral) {
+        const t = setTimeout(() => rmrf(inst.userDataDir), 2000);
+        if (t.unref) t.unref();
+      }
     }
     try { this.iconManager.stop(); } catch (e) {}
   }

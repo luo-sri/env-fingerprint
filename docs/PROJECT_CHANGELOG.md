@@ -1,5 +1,46 @@
 # PROJECT_CHANGELOG — 变更日志
 
+## v2.8.0（2026-12-25 默认免登录收藏与书签栏展开 / 跨身份任务栏图标持久化 / 条件代码签名流水线与 SmartScreen 客观治理）
+
+> 用户向版本说明见 [RELEASE_NOTES_2.8.0.md](RELEASE_NOTES_2.8.0.md)（遵循 `.github/release-template.md` 与 `scripts/check-release-notes.js` 规范）。
+
+### 1. 免登录本地身份、书签栏默认展开与登录推广抑制
+- 需求理解修正：Chrome 159 真正的 `--guest` 模式工具栏没有星标收藏按钮（实测），且 Guest Profile 书签不落盘持久化；而本地 Profile 未登录 Google 账号即可直接星标收藏并持久化。用户「需要登录才能收藏」的体感来自书签栏默认隐藏、工具栏「登录 Chrome？」推广按钮/气泡以及书签默认落到「其他书签」。因此采用「免登录本地 Profile + 默认展开书签栏 + 默认落书签栏 + 抑制登录推广」方案，保留用户手动登录权（不设 `signin.allowed=false`）。
+- 新增 `src/controller/chrome-profile-prefs.js`：
+  - `ensureChromeProfileDefaults(userDataDir)`：在启动 Chrome 前原子合并 `<udd>/Default/Preferences`，设置 `bookmark_bar.show_on_all_tabs=true` 及 7 个 `signin.*SignInPromoShownCount` 计数 ≥100；合并保留原有字段，JSON 损坏时不覆盖；显式 `--profile-directory=Default`。
+  - 预写初始 `Default/Bookmarks`（含标准 MD5 checksum 与三根目录 UUID）：Chromium `GetParentForNewNodes()` 取 `date_folder_modified` 最新目录（并列时桌面端默认 `other_node`），故将初始空模型的 `bookmark_bar.date_modified` 设为 `now+60s` 使其成为默认收藏落点；已存在非空书签时不改动，仅在书签栏与其他书签皆空且 bar 时间较旧时提升 bar 时间。
+  - `computeEnvAumid(userDataDir)`：规范化路径 SHA-256 前 16 hex → `MirageBrowser.Env.<hash>`（每环境稳定唯一的 AUMID，跨窗口/身份一致）。
+- `src/controller/chrome-launcher.js`：启动参数增加 `--profile-directory=Default`、`--disable-signin-promo-on-avatar-pill-for-testing`；`launch()` 在清理残留旧进程后调用 `ensureChromeProfileDefaults`（异常仅告警不阻断启动）。`close`/`closeAll` 在强杀前调用 `iconManager.requestGracefulClose` 发 `WM_CLOSE` 让 Chrome 先落盘书签/Preferences。
+
+### 2. 跨身份任务栏图标守护（AUMID + RelaunchIconResource + PropertyStore）
+- 图标回退机制：Chrome 启动/切换身份时会给窗口写入 `Chrome.<资料>.Default` 显式 AppUserModelID，Windows 11 任务栏按 AUMID 分组并优先使用 `RelaunchIconResource` 图标；仅发 `WM_SETICON` 会在 AUMID 改变后失效（实测把 AUMID 改回 `"Chrome"` 后窗口立即脱离自有任务栏分组）。
+- `src/shared/hidden-launch-cs.js`（C# `MirageHiddenChromeLauncher`）：
+  - 新增 `SHGetPropertyStoreForWindow` / `IPropertyStore` COM 调用，`EnsureTaskbarIdentity` 先写 `RelaunchIconResource`（pid 3，值 `<iconPath>,0`）再写 `AppUserModel_ID`（pid 5）并 `Commit` + `SetWindowPos(SWP_FRAMECHANGED)`；不设 `PreventPinning`（pid 9 会导致忽略 RelaunchIconResource）。随后保留 `WM_SETICON` 与 `ShowWindow`，并持续巡检满 15 秒覆盖后续弹出的主窗口，最后 `WaitForSingleObject` 与浏览器主进程同生命周期。
+  - 新增 `--close-pids <csv>` 模式：枚举指定 PID 的可见主窗口发送 `WM_CLOSE` 实现优雅退出。
+- `src/controller/chrome-icon.js`：
+  - `buildWatcherScript()`：watcher 仅匹配 `Chrome_WidgetWin_1` 且带 `WS_THICKFRAME`（`0x00040000`）的可见主窗口（排除气泡等辅助窗口）；读取窗口当前 AUMID，一旦发现被 Chrome 改写则恢复 AUMID、大小图标句柄并刷新框架，轮询间隔 350ms。
+  - `_writeState()` 每个 target 携带 `{ userDataDir, iconPath, aumid }`；新增 `requestGracefulClose(browserPids, graceMs)`（调缓存的 helper exe `--close-pids` 并用 `Atomics.wait` 同步等待）；`buildFocusScript` 同样限定主窗口样式。
+
+### 3. SmartScreen 客观边界与条件签名打包流水线
+- 官方事实核查（微软文档）：
+  - 2024 年起 EV 证书不再绕过 SmartScreen，OV 与 EV 均需下载量积累信誉；未签名文件哈希信誉随每个新版本清零。Azure Artifact Signing 约 $9.99/月，Public Trust 个人仅限美/加身份，仍需积累信誉。自签名证书与无签名表现相同。
+  - SignPath Foundation 免费签名要求非商业闭源组件条款、发布者显示 SignPath Foundation 且指纹浏览器属审核敏感品类，不确定过审，未采用。
+  - 结论：本机无证书、无环境凭据时，不存在能诚实、合规地彻底消除 SmartScreen 弹窗的手段；拒绝自签冒充或篡改 MOTW/关闭安全机制的绕过方案。本次做元数据一致化、签名就绪流水线、自动校验与诚实的公开说明。
+- `package.json`：`version` → `2.8.0`（`package-lock.json` 同步）；`author` 改为 `{ "name": "luo-sri" }`，`description` 精简为短句（作为 NSIS `FileDescription`），`build.copyright` 统一为 `Copyright © 2026 luo-sri`；`win` 显式声明 `signAndEditExecutable:true`、`forceCodeSigning:false`、`signExts:["!mihomo.exe"]`、`requestedExecutionLevel:"asInvoker"`。
+- 新增 `scripts/build-win.js`：
+  - 纯函数 `resolveSigningPlan(baseConfig, env, opts)` 支持三种模式：传统证书（`certificateFile`/`WIN_CSC_LINK`/`certificateSha1`/`certificateSubjectName`，SHA-256 + RFC3161 时间戳 + `forceCodeSigning:true`）、Azure Artifact Signing（`azureSignOptions` 四参数齐备，`fileDigest: SHA256`，不与 `signtoolOptions` 混用，`forceCodeSigning:true`；参数部分缺失直接抛错拒绝降级）、未签名（打印 SmartScreen 提示）；支持 `requireSigned`/`REQUIRE_CODE_SIGNING=1` 拒绝未签名发布。
+  - 调用 electron-builder 编程式 `build()`；`afterPack` 钩子串行 + 逐文件重试复制 `mihomo.exe`/`GeoSite.dat`/`geoip.metadb`（规避 50MB 无签名二进制并发写入触发杀软扫描 `EBUSY` 锁）；`moveStaleWinUnpacked` 先改名挪开旧目录并做退避重试（规避批量删除守卫与目录改名瞬时锁）；整轮构建对 `EBUSY/EPERM` 自动退避重试最多 3 轮。
+- 新增 `scripts/verify-win-artifacts.js`：只读校验 NSIS/便携版/主程序 exe 的 `FileVersion`/`CompanyName`/`FileDescription`、内嵌 `asInvoker` 清单、Node crypto SHA-256 与 PowerShell `Get-AuthenticodeSignature` 状态；支持 `--expect signed`（全部 `Valid` + 有 TSA 时间戳 + 可选发布者匹配）、`--expect unsigned`（全部 `NotSigned`）及 `any`（强制签名状态一致性，禁止半签名包流出）。
+
+### 4. 文档、模板与测试
+- 更新 `README.md`（徽章/下载表 2.8.0、免登录收藏与跨身份图标特性、SmartScreen 真实边界与官方链接、SAC 风险说明、FAQ 新增两条、命令清单）、`.github/release-template.md`、`docs/RELEASE.md`（§1.3 条件签名说明、SmartScreen 合规边界、校验清单）；新增 `docs/RELEASE_NOTES_2.8.0.md` 并通过 `npm run check:release-notes`（7/7）。
+- 测试更新：
+  - `tests/unit/win-build-signing.test.js`（11 个用例：签名计划三种模式、强制签名拒绝降级、Azure 部分参数报错、`mihomo` 串行复制落地、`package.json` 静态约束），`npm test` 合计 **128/128 通过**。
+  - `tests/unit/native-chrome.test.js` 新增 Preferences/Bookmarks 预写与 AUMID/watcher/优雅关闭断言。
+  - 新增 `tests/integration/test-profile-identity-e2e.js`（npm `test:identity-e2e`）：13/13 通过（真实 Chrome 159、UIA 真实点击星标和气泡「完成」按钮、无登录推广按钮、书签落 `bookmark_bar`、优雅关闭后重启书签栏 `IsOffscreen=false` 可见；任务栏图标通过与真实 `app-icon.ico`/`chrome.exe` 图标做 24/32px 模板匹配统计 `appCount`/`nativeCount`，并用 `PrintWindow(Shell_TrayWnd)` 取位图避开屏幕 DC BitBlt 失效；模拟 Chrome 把 AUMID 改回 `"Chrome"` 后恢复；同 UDD 真实拉起 `--guest` 与 `--profile-directory=Profile 1` 共 3 个主窗口，全部保持应用 AUMID 与图标且任务栏原生 Chrome 图标数保持基线 1；测试进程清零）。
+  - 原 `test:chrome-e2e` **17/17 通过**（截图改用 `PrintWindow` 任务栏位图，规避当前系统屏幕 DC BitBlt `ERROR_INVALID_HANDLE`）；`test:ipc-e2e` 源码与 `win-unpacked` 打包版均 **14/14 通过**（版本断言同步更新为 2.8.0）。
+  - `npm run build:win` 构建成功，`npm run verify:win-artifacts -- --expect unsigned` 通过；真实 NSIS 冒烟（中文路径 `/S /D=...` 静默安装、快捷方式指向校验、覆盖安装、默认静默卸载）5/5 通过，24 个真实 AppData JSON/YAML 文件 SHA-256 前后 0 变化（卸载器异步自删采用轮询等待完成确认）。
+
 ## v2.7.0（2026-12-24 环境浏览器回归原生 Google Chrome 独立实例、任务栏应用图标、IP 检测首页与发布文案规范化）
 
 > 用户向版本说明见 [RELEASE_NOTES_2.7.0.md](RELEASE_NOTES_2.7.0.md)（遵循 `.github/release-template.md` 与 `scripts/check-release-notes.js` 规范）。
