@@ -128,7 +128,7 @@ Write-Output (@($procs).Count)
     }
 
     const ver = await ipc('app:version');
-    ok('app-version-2.8.0', ver && ver.version === '2.8.0', ver && { version: ver.version });
+    ok('app-version-2.8.1', ver && ver.version === '2.8.1', ver && { version: ver.version });
 
     const chk = await ipc('chrome:check');
     ok('chrome-check-native', chk && chk.available === true && chk.builtin === false && /chrome\.exe$/i.test(chk.path || ''), chk);

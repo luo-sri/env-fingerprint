@@ -1,6 +1,6 @@
 # 指纹环境浏览器
 
-![version](https://img.shields.io/badge/version-2.8.0-blue)
+![version](https://img.shields.io/badge/version-2.8.1-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![browser](https://img.shields.io/badge/browser-Google%20Chrome-4285F4)
 ![kernel](https://img.shields.io/badge/mihomo-内置代理内核-FF6B35)
@@ -91,12 +91,12 @@
 
 ### 下载安装包
 
-前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v2.8.0`）：
+前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v2.8.1`）：
 
 | Release 附件（英文文件名） | 本地构建产物（中文文件名） | 说明 |
 |---|---|---|
-| `browser-env-fingerprint-Setup-2.8.0.exe` | `指纹环境浏览器-安装包-2.8.0.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
-| `browser-env-fingerprint-Portable-2.8.0.exe` | `指纹环境浏览器-便携版-2.8.0.exe` | 免安装便携版，双击直接运行 |
+| `browser-env-fingerprint-Setup-2.8.1.exe` | `指纹环境浏览器-安装包-2.8.1.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
+| `browser-env-fingerprint-Portable-2.8.1.exe` | `指纹环境浏览器-便携版-2.8.1.exe` | 免安装便携版，双击直接运行 |
 
 > Release 附件统一使用英文文件名（避免平台对非 ASCII 字符的清洗），本地中文名仅供辨认，两者内容一致。
 
@@ -189,7 +189,7 @@ tests/                 # 单元测试与端到端集成测试
 | 环境配置 / 代理池 / 设置 | `profiles.json` / `proxypool.json` / `settings.json`（附带 `.bak` 自动备份与损坏自愈） |
 | 各环境 Chrome 用户数据目录 | `chrome-profiles\<环境ID>\`（原生 Chrome 配置、Cookie、书签、扩展与缓存） |
 | 运行日志 | `controller.log` |
-| 图标看护运行时文件 | `runtime\`（自动生成的 PowerShell 脚本与状态文件；停止目标后自动退出） |
+| 运行时辅助组件缓存 | `runtime\`（自动编译缓存的无窗口图标看护脚本与 WinExe 更新执行器；按需重建） |
 | 站点官方图标缓存 | `favicon-cache\` |
 | 内核订阅原文与运行配置 | `proxy-core\subscription.yaml`（包含节点连接信息，请勿公开或提交到仓库） |
 
@@ -198,6 +198,14 @@ tests/                 # 单元测试与端到端集成测试
 ---
 
 ## 常见问题
+
+<details>
+<summary><b>应用内更新完成点重启后不停弹出命令窗口怎么办？</b></summary>
+
+该问题在 v2.8.1 已根治：自动更新不再生成和执行 `.cmd` 批处理脚本，改为使用无控制台窗口的更新执行器（按进程句柄精确等待旧应用退出、校验安装程序退出码成功后再启动应用一次），全程不会弹出命令行或终端窗口。
+
+注意：应用内更新重启时执行的是**旧版本自身的更新程序**。若你正使用 v2.8.0 或更早版本，建议本次直接在本页 Release 下载最新的 `browser-env-fingerprint-Setup-2.8.1.exe` 手动双击覆盖安装一次（个人配置与数据默认保留，手动覆盖安装不经过更新脚本，不会弹命令窗口）；升级到 v2.8.1 之后，再使用应用内「检查更新 → 立即重启并完成更新」即全程无命令窗口。
+</details>
 
 <details>
 <summary><b>未检测到 Google Chrome 或需要指定自定义安装路径怎么办？</b></summary>
@@ -253,10 +261,11 @@ Chrome 的 `--proxy-server` 参数不支持内嵌账号密码。应用对带认�
 常用开发命令：
 
 ```bash
-npm test                     # 单元测试（当前 128 项全部通过）
+npm test                     # 单元测试（当前 133 项全部通过）
 npm run check:release-notes  # 校验 Release 说明格式与敏感信息红线
 npm run test:chrome-e2e      # 原生 Chrome 组件级端到端测试（真实启动 Chrome）
 npm run test:identity-e2e    # 免登录默认身份、书签收藏与跨身份任务栏图标持久化端到端测试
+npm run test:update-e2e      # 自动更新重启端到端测试（验证安装/失败/超时/便携替换与零命令窗口）
 npm run test:ipc-e2e         # 控制器整机 IPC 端到端测试（真实 Electron + Chrome）
 npm run build:win            # 条件签名打包 NSIS 安装包与便携版到 dist/
 npm run verify:win-artifacts # 校验产物元数据、asInvoker、SHA-256 与签名状态一致性

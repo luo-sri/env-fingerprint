@@ -1,7 +1,7 @@
 {
   "name": "browser-env-fingerprint-plugin",
   "productName": "指纹环境浏览器",
-  "version": "2.8.0",
+  "version": "2.8.1",
   "description": "指纹环境浏览器 - 多环境指纹与代理隔离工具",
   "main": "src/controller/main.js",
   "license": "MIT",
@@ -11,7 +11,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/unit/fp-gen.test.js tests/unit/core.test.js tests/unit/subscription.test.js tests/unit/channels.test.js tests/unit/proxy-channel-state.test.js tests/unit/storage.test.js tests/unit/geo.test.js tests/unit/updater.test.js tests/unit/fallback.test.js tests/unit/favicon.test.js tests/unit/v26.test.js tests/unit/native-chrome.test.js tests/unit/win-build-signing.test.js",
+    "test": "node --test tests/unit/fp-gen.test.js tests/unit/core.test.js tests/unit/subscription.test.js tests/unit/channels.test.js tests/unit/proxy-channel-state.test.js tests/unit/storage.test.js tests/unit/geo.test.js tests/unit/updater.test.js tests/unit/fallback.test.js tests/unit/favicon.test.js tests/unit/v26.test.js tests/unit/native-chrome.test.js tests/unit/win-build-signing.test.js tests/unit/update-runner.test.js",
     "test:chrome-e2e": "node tests/integration/test-native-chrome-e2e.js",
     "test:identity-e2e": "node tests/integration/test-profile-identity-e2e.js",
     "test:ipc-e2e": "node tests/integration/test-main-ipc-e2e.js",
@@ -25,7 +25,8 @@
     "fetch:mihomo": "node scripts/fetch-mihomo.js",
     "build:win": "node scripts/build-win.js",
     "build:dir": "node scripts/build-win.js --dir",
-    "verify:win-artifacts": "node scripts/verify-win-artifacts.js"
+    "verify:win-artifacts": "node scripts/verify-win-artifacts.js",
+    "test:update-e2e": "node tests/integration/test-update-runner-e2e.js"
   },
   "build": {
     "appId": "com.mirage.browserenv",

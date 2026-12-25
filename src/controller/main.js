@@ -2497,51 +2497,69 @@ function setupIpc() {
     try {
       const prep = updateState.prepared;
       if (!prep) return { ok: false, error: '更新包尚未准备完成' };
-      const quitSoon = (fn) => {
+      // 防并发：避免重复点击或重复触发拉起多个安装/替换执行器
+      if (updateState.restarting) return { ok: true, alreadyRestarting: true, version: prep.version };
+      updateState.restarting = true;
+
+      try {
+        const jobDir = path.dirname(prep.installerPath || prep.newExePath);
+        fs.mkdirSync(jobDir, { recursive: true });
+        const logPath = path.join(jobDir, 'update-runner.log');
+        const jobPath = path.join(jobDir, 'update-job-' + process.pid + '-' + Date.now() + '.txt');
+        // 编译缓存 WinExe（GUI 子系统，无控制台窗口），使用进程句柄精确等待旧应用退出并校验安装结果
+        const runnerExe = updater.ensureUpdateRunner(path.join(getDataDir(), 'runtime'));
+
+        if (prep.mode === 'installer') {
+          updater.writeUpdateJobFile({
+            jobPath,
+            mode: 'installer',
+            installerPath: prep.installerPath,
+            appExePath: process.execPath,
+            pid: process.pid,
+            logPath,
+            cleanupPaths: [prep.installerPath]
+          });
+        } else if (prep.mode === 'portable') {
+          updater.writeUpdateJobFile({
+            jobPath,
+            mode: 'portable',
+            newExePath: prep.newExePath,
+            targetExePath: prep.targetExePath,
+            appExePath: prep.targetExePath,
+            pid: process.pid,
+            logPath,
+            cleanupPaths: [prep.newExePath]
+          });
+        } else {
+          updateState.restarting = false;
+          logger.info('[更新重启] 源码已更新，重启应用', { version: prep.version, copied: prep.copied });
+          setTimeout(() => {
+            forceQuit = true;
+            try { cleanupBeforeQuit(); } catch (_) {}
+            try { app.relaunch(); } catch (_) {}
+            try { app.quit(); } catch (_) { try { app.exit(0); } catch (__) { process.exit(0); } }
+            setTimeout(() => { try { app.exit(0); } catch (__) { process.exit(0); } }, 3000).unref();
+          }, 600);
+          return { ok: true, mode: 'source' };
+        }
+
+        updater.spawnUpdateRunner(runnerExe, jobPath);
+        logger.info('[更新重启] 已启动 WinExe 静默更新执行器', { version: prep.version, mode: prep.mode, logPath });
+
+        // 先清理环境 Chrome/代理内核并确保绕过托盘拦截退出；8 秒硬兜底防止 before-quit 异步清理挂起导致旧进程不退
         setTimeout(() => {
-          try { fn(); } catch (e) { logger.error('[更新重启] 失败', { err: String(e) }); }
           forceQuit = true;
-          app.quit();
+          try { cleanupBeforeQuit(); } catch (e) { logger.warn('[更新重启] 退出前清理异常', { err: String(e) }); }
+          try { app.quit(); } catch (e) { logger.warn('[更新重启] app.quit 异常', { err: String(e) }); }
+          setTimeout(() => {
+            try { app.exit(0); } catch (_) { process.exit(0); }
+          }, 8000).unref();
         }, 600);
-      };
-      if (prep.mode === 'installer') {
-        const scriptPath = path.join(path.dirname(prep.installerPath), 'apply-update.cmd');
-        updater.buildInstallerScript({
-          installerPath: prep.installerPath,
-          appExePath: process.execPath,
-          pid: process.pid,
-          scriptPath
-        });
-        updater.spawnInstallerScript(scriptPath);
-        logger.info('[更新重启] 已启动静默安装脚本', { version: prep.version, scriptPath });
-        quitSoon(() => {});
-        return { ok: true, mode: 'installer' };
+        return { ok: true, mode: prep.mode };
+      } catch (innerErr) {
+        updateState.restarting = false;
+        throw innerErr;
       }
-      if (prep.mode === 'portable') {
-        const scriptPath = path.join(path.dirname(prep.newExePath), 'apply-portable-update.cmd');
-        const q = (s) => '"' + String(s).replace(/%/g, '%%') + '"';
-        const lines = [
-          '@echo off', 'chcp 65001 >nul', 'setlocal',
-          ':waitloop',
-          'tasklist /FI "PID eq ' + process.pid + '" 2>nul | find "' + process.pid + '" >nul',
-          'if errorlevel 1 goto :swap',
-          'timeout /t 1 /nobreak >nul 2>nul || ping -n 2 127.0.0.1 >nul',
-          'goto :waitloop',
-          ':swap',
-          'copy /Y ' + q(prep.newExePath) + ' ' + q(prep.targetExePath) + ' >nul',
-          'start "" ' + q(prep.targetExePath),
-          '(goto) 2>nul & del "%~f0"', 'exit /b 0', ''
-        ];
-        fs.writeFileSync(scriptPath, lines.join('\r\n'), 'utf8');
-        updater.spawnInstallerScript(scriptPath);
-        logger.info('[更新重启] 已启动便携版替换脚本', { version: prep.version, scriptPath });
-        quitSoon(() => {});
-        return { ok: true, mode: 'portable' };
-      }
-      // 源码模式：源码已覆盖，重启应用即可
-      logger.info('[更新重启] 源码已更新，重启应用', { version: prep.version, copied: prep.copied });
-      quitSoon(() => { app.relaunch(); });
-      return { ok: true, mode: 'source' };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };
     }

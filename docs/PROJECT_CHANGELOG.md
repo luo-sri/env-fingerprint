@@ -1,3 +1,27 @@
+## v2.8.1（2026-12-25 根治应用内更新重启反复弹命令窗口：WinExe 无控制台更新执行器）
+
+> 用户向版本说明见 [RELEASE_NOTES_2.8.1.md](RELEASE_NOTES_2.8.1.md)。
+
+### 根因（真实 Electron GUI 复现取证）
+- 旧 `app:restartUpdate` 生成 `apply-update.cmd` / `apply-portable-update.cmd`，以 `cmd.exe /c` 且 `detached: true, windowsHide: true` 启动。`detached: true` 使命令行解释器以无控制台（DETACHED_PROCESS）方式创建，`windowsHide` 失效；循环内每秒执行 `tasklist` / `find` / `timeout` / `ping` 触发系统重新分配控制台，在 Win11 默认终端为 Windows Terminal 时弹出可见终端窗口（实测抓到正在执行 `tasklist /FI "PID eq ..."` 的可见 `CASCADIA_HOSTING_WINDOW_CLASS` 窗口）。手动关闭一个后下一轮循环又拉起新窗口。
+- 便携版 `:waitloop` 无最大轮数限制且用 `tasklist ... | find "<pid>"` 字符串匹配：旧 PID 退出被新进程复用时死循环永不退出。
+- 旧脚本等待循环超时或安装器返回非 0 退出码时不校验结果就盲目 `start` 应用；退出前未先调用 `cleanupBeforeQuit()`（环境 Chrome / mihomo 内核 / CDP 未主动清理），且后端无重复触发互斥。
+- 补充实验确认：不能简单把 `detached` 改为 `false`，因为 Electron/Chromium 的 Job Object 会在父进程退出时连带杀死未脱离的子进程（实测脚本未自删、未执行启动步骤即被终止）。
+
+### 修复实现
+- 新增 `src/shared/update-runner-cs.js`：纯 ASCII C# 源码，编译为 `OutputType WindowsApplication`（PE Subsystem=2，GUI 子系统）的 `mirage-update-runner.exe`——进程自创建起即无控制台，永不弹命令行黑框；源码哈希缓存（stamp 校验，仅源码变化时重编译）。
+- 参数通过 UTF-8 行式键值对 job 文件传递（单参数传 job 文件路径，规避命令行转义与中文路径编码问题，拒绝换行注入）。
+- 等待退出：`OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE)` + `WaitForSingleObject` 按句柄精确等待旧进程实例退出（免疫 PID 复用），超过 `waitTimeoutMs`（默认 30s）仅对该精确句柄 `TerminateProcess` 兜底。
+- installer 模式：`ProcessStartInfo`（`UseShellExecute=false, CreateNoWindow=true`）运行 `<installer> /S`（可选追加 `installerExtraArgs`，默认仅 `/S`）并 `WaitForExit`（默认 300s 超时）；仅 `ExitCode === 0` 才通过 `CreateProcess(CreateNoWindow=true)`（失败回退 ShellExecute）启动一次应用并清理临时安装包；非 0 / 超时只写日志并在当前桌面弹一次普通 MessageBox（不使用 DefaultDesktopOnly），绝不启动旧应用或循环。
+- portable 模式：句柄等待退出后 `File.Copy` 重试 30 次替换目标 exe，成功后启动目标一次并清理新包；失败单次提示。
+- `main.js` `app:restartUpdate`：installer / portable 分支全部切换到 WinExe 执行器；增加 `updateState.restarting` 互斥锁（重复调用返回 `alreadyRestarting`），准备失败自动复位；退出延时任务先执行 `cleanupBeforeQuit()`、`forceQuit=true` 后 `app.quit()` 并附 8 秒 `app.exit(0)` 硬兜底；源码模式保留 `app.relaunch()` + `app.quit()` 与 3 秒兜底。
+- `updater.js` 新增 `buildUpdateJobContent` / `writeUpdateJobFile` / `ensureUpdateRunner` / `spawnUpdateRunner`；旧 `buildInstallerScript` / `spawnInstallerScript` 保留导出兼容但不再被主流程调用。
+
+### 测试与验证
+- 单测：新增 `tests/unit/update-runner.test.js`（5 项：job 生成与中文/含 = 路径/CRLF/BOM、防换行注入与参数校验、spawn 参数与 unref、真实编译 PE 子系统=GUI(2) 与哈希缓存、main.js 静态接线不再含批处理/tasklist 且有互斥与清理）。`npm test` **133/133 通过**。
+- 端到端：新增 `tests/integration/test-update-runner-e2e.js`（`npm run test:update-e2e`）**5/5 通过**：① 真实 Electron GUI 调用后 200ms 退出，执行器独立存活，句柄等待旧进程退出后调 /S 安装 1 次、启动应用 1 次、清理临时包与 job；② 安装器返回 42 时 0 次启动应用、保留安装包、仅弹 1 次提示框；③ 卡死旧进程超时后精确句柄强杀并继续安装成功；④ portable 字节级替换并启动 1 次。全程高频 EnumWindows 监控（只统计测试启动后新创建进程拥有的控制台窗口）确认**可见命令/终端窗口数为 0**。测试过程中还加固了 `StartAppOnce`（UseShellExecute=true 启动控制台程序也会弹 Terminal，改为 CreateProcess CreateNoWindow）并修复了 MessageBox 误用 `DefaultDesktopOnly` 导致弹到非当前桌面的问题。
+- 版本与文档：`package.json` / `package-lock.json` → `2.8.1`；同步 `win-build-signing.test.js`、`test-main-ipc-e2e.js`、`README.md`（版本徽章、下载表、FAQ、测试命令清单）并新增 `docs/RELEASE_NOTES_2.8.1.md`。
+
 # PROJECT_CHANGELOG — 变更日志
 
 ## v2.8.0（2026-12-25 默认免登录收藏与书签栏展开 / 跨身份任务栏图标持久化 / 条件代码签名流水线与 SmartScreen 客观治理）

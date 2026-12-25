@@ -1148,6 +1148,163 @@ function spawnInstallerScript(scriptPath, opts = {}) {
   return child;
 }
 
+/* ============================== WinExe 更新执行器（无命令行窗口方案） ============================== */
+
+const DEFAULT_WAIT_TIMEOUT_MS = 30000;
+const DEFAULT_INSTALL_TIMEOUT_MS = 300000;
+
+/** 校验单个 job 字段值：非空、无换行（防止行式配置注入） */
+function checkJobValue(value, name, allowEmpty) {
+  if (value == null || (typeof value !== 'string' && typeof value !== 'number')) {
+    if (allowEmpty) return '';
+    throw new TypeError(`更新任务参数 ${name} 缺失`);
+  }
+  const s = String(value);
+  if (!allowEmpty && !s.trim()) throw new TypeError(`更新任务参数 ${name} 不能为空`);
+  if (/[\r\n]/.test(s)) throw new TypeError(`更新任务参数 ${name} 不能包含换行`);
+  return s;
+}
+
+/**
+ * 生成更新执行器的 UTF-8 键值对任务文件内容（纯函数，供校验与单测）。
+ */
+function buildUpdateJobContent(opts = {}) {
+  const o = opts || {};
+  const mode = String(o.mode || '').trim();
+  if (mode !== 'installer' && mode !== 'portable') {
+    throw new TypeError('更新任务 mode 必须为 installer 或 portable');
+  }
+  let pid = 0;
+  if (o.pid != null && o.pid !== '') {
+    pid = Number(o.pid);
+    if (!Number.isInteger(pid) || pid < 0) throw new TypeError('更新任务 pid 必须是非负整数');
+  }
+  const waitTimeoutMs = o.waitTimeoutMs != null ? Number(o.waitTimeoutMs) : DEFAULT_WAIT_TIMEOUT_MS;
+  const installTimeoutMs = o.installTimeoutMs != null ? Number(o.installTimeoutMs) : DEFAULT_INSTALL_TIMEOUT_MS;
+  if (!Number.isInteger(waitTimeoutMs) || waitTimeoutMs < 0) throw new TypeError('waitTimeoutMs 必须是非负整数');
+  if (!Number.isInteger(installTimeoutMs) || installTimeoutMs < 0) throw new TypeError('installTimeoutMs 必须是非负整数');
+
+  const kv = [
+    ['mode', mode],
+    ['pid', String(pid)],
+    ['waitTimeoutMs', String(waitTimeoutMs)],
+    ['installTimeoutMs', String(installTimeoutMs)],
+    ['logPath', checkJobValue(o.logPath, 'logPath', true)],
+    ['failTitle', o.failTitle != null ? checkJobValue(o.failTitle, 'failTitle', true) : '自动更新未完成'],
+    ['failMsgExit', o.failMsgExit != null ? checkJobValue(o.failMsgExit, 'failMsgExit', true) : '安装程序返回非零退出码：'],
+    ['failMsgManual', o.failMsgManual != null ? checkJobValue(o.failMsgManual, 'failMsgManual', true) : '你可以稍后手动运行已下载的安装包完成安装：'],
+    ['failMsgTimeout', o.failMsgTimeout != null ? checkJobValue(o.failMsgTimeout, 'failMsgTimeout', true) : '静默安装等待超时，你可以手动运行安装包：'],
+    ['failMsgPortable', o.failMsgPortable != null ? checkJobValue(o.failMsgPortable, 'failMsgPortable', true) : '便携版替换文件失败，新版本文件保留在：'],
+    ['failMsgMissing', o.failMsgMissing != null ? checkJobValue(o.failMsgMissing, 'failMsgMissing', true) : '未找到已下载的安装包：']
+  ];
+
+  if (mode === 'installer') {
+    kv.push(['installerPath', checkJobValue(o.installerPath, 'installerPath')]);
+    kv.push(['appExePath', checkJobValue(o.appExePath, 'appExePath')]);
+    if (o.installerExtraArgs != null && String(o.installerExtraArgs).trim() !== '') {
+      kv.push(['installerExtraArgs', checkJobValue(o.installerExtraArgs, 'installerExtraArgs', false)]);
+    }
+  } else {
+    kv.push(['newExePath', checkJobValue(o.newExePath, 'newExePath')]);
+    kv.push(['targetExePath', checkJobValue(o.targetExePath, 'targetExePath')]);
+    kv.push(['appExePath', checkJobValue(o.appExePath || o.targetExePath, 'appExePath')]);
+  }
+
+  const cleanups = Array.isArray(o.cleanupPaths) ? o.cleanupPaths.slice(0, 20) : [];
+  cleanups.forEach((p, i) => {
+    kv.push(['cleanupFile' + i, checkJobValue(p, 'cleanupPaths[' + i + ']', false)]);
+  });
+
+  return kv.map(([k, v]) => k + '=' + v).join('\r\n') + '\r\n';
+}
+
+/** 将更新任务写入 job 文件（UTF-8 无 BOM），返回绝对路径 */
+function writeUpdateJobFile(opts = {}) {
+  const o = opts || {};
+  const jobPath = path.resolve(checkJobValue(o.jobPath, 'jobPath'));
+  const content = buildUpdateJobContent(o);
+  fs.mkdirSync(path.dirname(jobPath), { recursive: true });
+  fs.writeFileSync(jobPath, content, 'utf8');
+  return jobPath;
+}
+
+/**
+ * 确保 WinExe 更新执行器已编译到 runtimeDir/mirage-update-runner.exe（按源码哈希缓存，只编译一次）。
+ * 使用 Windows 自带 .NET Framework Add-Type 编译为 WindowsApplication（GUI 子系统，零控制台窗口）。
+ */
+function ensureUpdateRunner(runtimeDir, opts = {}) {
+  if (typeof runtimeDir !== 'string' || !runtimeDir.trim()) {
+    throw new TypeError('ensureUpdateRunner: runtimeDir 必填');
+  }
+  const { buildUpdateRunnerCSharp } = require('../shared/update-runner-cs');
+  const crypto = require('crypto');
+  const csSrc = buildUpdateRunnerCSharp();
+  const hash = crypto.createHash('sha256').update(csSrc, 'ascii').digest('hex');
+
+  const dir = path.resolve(runtimeDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const exePath = path.join(dir, 'mirage-update-runner.exe');
+  const csPath = path.join(dir, 'update-runner.cs');
+  const stampPath = path.join(dir, 'update-runner.stamp');
+  const psPath = path.join(dir, 'compile-update-runner.ps1');
+
+  let stamp = '';
+  try { stamp = fs.readFileSync(stampPath, 'utf8').trim(); } catch (_) {}
+  if (stamp === hash && fs.existsSync(exePath) && fs.statSync(exePath).size > 0) {
+    return exePath;
+  }
+
+  fs.writeFileSync(csPath, csSrc, 'ascii');
+  // PowerShell 脚本写 UTF-8 BOM，保证含中文的临时/数据目录路径在 Windows PowerShell 5 下正确解码
+  const ps = [
+    'param([string]$CsPath, [string]$OutExe)',
+    "$ErrorActionPreference = 'Stop'",
+    "$dir = Split-Path $OutExe",
+    "$tmpExe = Join-Path $dir ('mirage-update-runner-build-' + $PID + '.exe')",
+    'if (Test-Path $tmpExe) { Remove-Item $tmpExe -Force }',
+    'Add-Type -Path $CsPath -OutputAssembly $tmpExe -OutputType WindowsApplication -ReferencedAssemblies System, System.Core, System.Windows.Forms',
+    'try { Move-Item $tmpExe $OutExe -Force -ErrorAction Stop } catch { if (-not (Test-Path $OutExe)) { throw } }',
+    ''
+  ].join('\r\n');
+  fs.writeFileSync(psPath, '\ufeff' + ps, 'utf8');
+
+  const psImpl = (opts && typeof opts.execFileSyncImpl === 'function') ? opts.execFileSyncImpl : execFileSync;
+  const r = psImpl(resolvePowerShell(), [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', psPath, '-CsPath', csPath, '-OutExe', exePath
+  ], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+
+  if (!fs.existsSync(exePath) || fs.statSync(exePath).size === 0) {
+    const errText = (r && (r.stderr || r.stdout)) || 'unknown';
+    throw new Error('更新执行器编译失败: ' + String(errText).slice(0, 300));
+  }
+  try { fs.writeFileSync(stampPath, hash, 'utf8'); } catch (_) {}
+  return exePath;
+}
+
+/**
+ * 启动 WinExe 更新执行器（detached 脱离父进程 Job 独立存活；目标本身是 GUI 子系统程序，永不创建控制台窗口）。
+ * @param {string} runnerExePath ensureUpdateRunner 返回的执行器路径
+ * @param {string} jobPath writeUpdateJobFile 生成的任务文件路径
+ * @param {{spawnImpl?: Function}} [opts] 可注入 spawn 实现（测试用）
+ */
+function spawnUpdateRunner(runnerExePath, jobPath, opts = {}) {
+  if (typeof runnerExePath !== 'string' || !runnerExePath.trim()) {
+    throw new TypeError('spawnUpdateRunner: runnerExePath 必填');
+  }
+  if (typeof jobPath !== 'string' || !jobPath.trim()) {
+    throw new TypeError('spawnUpdateRunner: jobPath 必填');
+  }
+  const spawnImpl = (opts && typeof opts.spawnImpl === 'function') ? opts.spawnImpl : spawn;
+  const child = spawnImpl(runnerExePath, [jobPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  if (child && typeof child.unref === 'function') child.unref();
+  return child;
+}
+
 module.exports = {
   // 版本比较
   compareVersions,
@@ -1163,9 +1320,14 @@ module.exports = {
   // 解压 / 源码覆盖
   extractZip,
   prepareSourceUpdate,
-  // 安装脚本
+  // 旧批处理脚本（已废弃不再被主流程调用，仅保留导出兼容）
   buildInstallerScript,
   spawnInstallerScript,
+  // WinExe 更新执行器
+  buildUpdateJobContent,
+  writeUpdateJobFile,
+  ensureUpdateRunner,
+  spawnUpdateRunner,
   // 常量
   DEFAULT_REPO,
   DEFAULT_MIRRORS,

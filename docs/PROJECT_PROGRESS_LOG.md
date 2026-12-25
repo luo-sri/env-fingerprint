@@ -961,3 +961,27 @@ Electron E2E（隔离数据目录）                     17/17 PASS（连续多�
   - `browser-env-fingerprint-Portable-2.8.0.exe`（`114,058,814` B，`state=uploaded`），远端 API `digest` = 本地 SHA-256 = `sha256:c48117871bd0ece697ae1fbb6171fc17507e62f35c397ea147e996499a2ee8fe`（一致）。
 - 线上自动更新链路实测（`src/controller/updater.js`）：模拟 `currentVersion:'2.7.0'` 调用 `checkForUpdate`，默认真实网络直连与 `gh api` 数据源两种方式均返回 `ok:true`、`latestVersion:'2.8.0'`、`releaseVersion:'2.8.0'`、`repoVersion:'2.8.0'`（远端 `main/package.json` 已为 2.8.0）、`hasUpdate:true`、`source:'both'`、`errors:[]`；`pickInstallerAsset` 精确命中 `browser-env-fingerprint-Setup-2.8.0.exe`，`installerDownloadUrl` 与附件 `browser_download_url` 完全一致。
 - 推送方式备注：`github.com:443` 直连/代理 push 超时或 502 时，tag 与 Release 上传改走 `gh.exe`（`api.github.com` 链路）完成；本次 `main` 推送为正常 `git push` 快进成功。
+
+## 2026-12-25 v2.8.1 应用内更新重启反复弹命令窗口根治（WinExe 无控制台更新执行器）
+
+### 根因与真机复现证据
+- 用户反馈：应用内更新完成提示重启后，应用关闭电脑不断弹命令窗口，手动关闭窗口还会继续弹。
+- 代码定位：旧 `app:restartUpdate` 用 `updater.buildInstallerScript` 生成 `.cmd`（便携版在 main.js 内拼 `apply-portable-update.cmd`），再由 `spawnInstallerScript` 以 `cmd.exe /c` + `detached: true, stdio: ignore, windowsHide: true` 启动。
+- Electron GUI 实测复现：无 `pid` 跳过等待循环时 `VISIBLE_COUNT=0`；带 `pid` 进入 `:waitloop`（循环执行 `tasklist` / `find` / `timeout` / `ping`）时，监控到弹出的可见 Windows Terminal 窗口（`CASCADIA_HOSTING_WINDOW_CLASS`），其中一个窗口标题即为 `tasklist  /FI "PID eq 99999999"`。原因：`detached:true` 使 `cmd` 以 `DETACHED_PROCESS`（无控制台）创建导致 `windowsHide` 失效，循环中外部命令不断触发系统为新控制台分配默认终端（Win11 Windows Terminal）。手动关掉一个，下一轮循环又拉起新的。
+- 便携版循环无次数上限且用 `find "<pid>"` 匹配：PID 被复用时永久循环。且旧脚本不检查安装器退出码、超时强装、退出前未调用 `cleanupBeforeQuit()`。
+- 反向验证：仅把 `detached` 改为 `false` 不可行——Electron 退出时子进程被 Job Object 连带杀死（实测只跑了安装、没启动应用也没自删）。
+
+### 修复方案与实现
+- 新增 `src/shared/update-runner-cs.js`（纯 ASCII C#，GUI 子系统 WinExe 更新执行器）：内核无控制台，从根上消除命令窗口；复用项目已有 `Add-Type` 按源码哈希缓存编译机制（`dataDir/runtime/mirage-update-runner.exe`），零外部依赖。
+- 精确退出等待：`OpenProcess(SYNCHRONIZE|PROCESS_TERMINATE)` + `WaitForSingleObject` 句柄级等待旧 PID 对应进程实例退出（免疫 PID 复用），默认 30s 超时仅对精确句柄 `TerminateProcess` 兜底。
+- 安装结果校验与单次启动：`<installer> /S`（`UseShellExecute=false, CreateNoWindow=true`）同步等待并检查退出码，仅退出码 0 时启动一次应用并清理临时安装包；非 0 / 超时写 `update-runner.log` 并在当前桌面只弹一次普通 MessageBox（去掉会导致弹到不可见桌面的 `DefaultDesktopOnly`），绝不盲目启动或循环。便携版 `File.Copy` 重试 30 次替换后启动一次。`StartAppOnce` 默认 `CreateProcess(CreateNoWindow=true)`（失败回退 ShellExecute）。
+- `main.js` 切换至 `ensureUpdateRunner` / `writeUpdateJobFile` / `spawnUpdateRunner`，增加 `updateState.restarting` 互斥防重复拉起，重启前先 `cleanupBeforeQuit()`，附 8s 硬退出兜底。
+
+### 本地与打包验证结果（全部通过）
+- `npm test`：**133/133**（新增 `tests/unit/update-runner.test.js` 5 项，含 PE 头断言 Subsystem=2 GUI 子系统与哈希缓存）；`npm run check:release-notes`：**8/8**。
+- 新增 `npm run test:update-e2e`（`tests/integration/test-update-runner-e2e.js`）：**5/5 通过**。4 个业务场景（安装成功句柄等待重启、安装器返回 42 失败不启动应用只提示 1 次、卡死旧进程超时精确句柄强杀后继续、便携版字节级替换启动）全过；高频窗口监控确认测试期间新启动进程弹出的**可见命令行/终端窗口数为 0**。
+- `npm run build:win` 打包成功；`verify:win-artifacts -- --expect unsigned` 通过（版本 2.8.1、`CompanyName=luo-sri`、`asInvoker=true`）；`test:ipc-e2e` 源码版与 `win-unpacked` 打包版均 **14/14 通过**（版本断言 2.8.1）。
+- 真实打包 NSIS 安装包 + WinExe 执行器联调：用 `installerExtraArgs=/D=<隔离临时目录>` 调真实 `指纹环境浏览器-安装包-2.8.1.exe`，runner 同步退出码 **0**，日志 `installer exited code=0`，安装目录主程序与 mihomo 内核均齐全；测试后调用卸载器清理完成，桌面/开始菜单快捷方式无残留，用户数据未动，测试临时目录已删除。
+- v2.8.1 产物 SHA-256（与英文附件一致）：
+  - Setup：`22231f2aebc0e92b74a79f410f86a3bc892495ee2bdd345fac984478fc4c4e42`（124,959,237 B）
+  - Portable：`67a34aaa0932a7cd61ec2f3e57227b56cb2655fd8e7e942f9898f06f1e9325e0`（114,066,654 B）

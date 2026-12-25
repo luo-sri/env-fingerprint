@@ -121,7 +121,7 @@ test('win build: mihomo 资源串行复制钩子把三个文件准确落到 reso
 
 test('win signing: package.json 静态元数据满足免 UAC、一致发布者与签名字段约束', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../../package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.8.0');
+  assert.equal(pkg.version, '2.8.1');
   assert.equal(typeof pkg.author, 'object');
   assert.equal(pkg.author.name, 'luo-sri');
   assert.ok(pkg.description.length < 40, 'description 应精简以保证安装包 FileDescription 清晰');
