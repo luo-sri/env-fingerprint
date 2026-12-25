@@ -985,3 +985,13 @@ Electron E2E（隔离数据目录）                     17/17 PASS（连续多�
 - v2.8.1 产物 SHA-256（与英文附件一致）：
   - Setup：`22231f2aebc0e92b74a79f410f86a3bc892495ee2bdd345fac984478fc4c4e42`（124,959,237 B）
   - Portable：`67a34aaa0932a7cd61ec2f3e57227b56cb2655fd8e7e942f9898f06f1e9325e0`（114,066,654 B）
+
+### v2.8.1 线上发布与远端验证记录（2026-12-25 已完成）
+- GitHub `main` 与 tag `v2.8.1` 均指向提交 `5c13ae57edcb79acc51a2c8b3bbe9b6e66da402e`（由 `ab63528` 快进更新，非强推；本地 `main`、`origin/main`、本地 tag 与远端完全一致）。推送方式：本机 `github.com:443` 直连超时，通过 Git Data API（`api.github.com`）推送 commit/tree 并更新 refs。
+- GitHub Actions `Release Notes Check`：run `51780836353` 结论 **`success`**（13s）。
+- GitHub Release：`https://github.com/luo-sri/env-fingerprint/releases/tag/v2.8.1`（id `497274170`，`draft:false`、`prerelease:false`）：
+  - 远端正文与本地 `docs/RELEASE_NOTES_2.8.1.md` 规范化换行后逐字一致（`bodyExactMatch=true`）。
+  - `browser-env-fingerprint-Setup-2.8.1.exe`（`124,959,237` B，`state=uploaded`），远端 `digest` = 本地 SHA-256 = `sha256:22231f2aebc0e92b74a79f410f86a3bc892495ee2bdd345fac984478fc4c4e42`（一致）。
+  - `browser-env-fingerprint-Portable-2.8.1.exe`（`114,066,654` B，`state=uploaded`），远端 `digest` = 本地 SHA-256 = `sha256:67a34aaa0932a7cd61ec2f3e57227b56cb2655fd8e7e942f9898f06f1e9325e0`（一致）。
+- 线上更新检查实测：模拟 `currentVersion: "2.8.0"` 调用 `updater.checkForUpdate`，默认真实网络直连与 `gh api` 数据源两种方式均返回 `ok:true`、`latestVersion:"2.8.1"`、`releaseVersion:"2.8.1"`、`repoVersion:"2.8.1"`、`hasUpdate:true`、`source:"both"`；`pickInstallerAsset` 命中 Setup 英文附件，下载 URL 与 `browser_download_url` 一致。
+- 经验备忘：Git Data API 创建 commit 时 `author.date`/`committer.date` 若传 `toISOString()` 会把时区变成 `Z`（+0000）导致远端 SHA 与本地不同；应传带 `+08:00` 偏移的 ISO8601 字符串，或本地用精确原始字节 `git hash-object -t commit -w` 对齐远端 commit SHA 后再更新本地引用（更新前必须校验 SHA 相等）。
