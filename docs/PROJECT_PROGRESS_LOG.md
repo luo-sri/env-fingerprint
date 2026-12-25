@@ -951,3 +951,13 @@ Electron E2E（隔离数据目录）                     17/17 PASS（连续多�
 
 ### 环境干扰与清理备忘
 - 后台调研子代理曾向硬编码旧 HWND 发同步 `SendMessage(WM_SETICON)` 卡死并导致资源管理器 UIA 子树返回 0；已停止该子代理任务并用精确路径清理其测试 Chrome、重启 Explorer 恢复 UIA（恢复正常后无任何并行实验干扰，测试一次通过）。旧 HWND 绝不可跨轮次复用做 `SendMessage`（必须每次按 PID+类名+样式实时枚举）。
+
+### 发布与线上验证记录（2026-12-25 已完成）
+- GitHub `main` 功能提交：`01ec05bb76f7da3d20b5fd2154eb3412b0676c3d`（`01ec05b`，由 `887b768` 线性快进推送，无强推）；标签 `v2.8.0` 指向同一提交（本地轻量 tag 与远端一致）。
+- GitHub Actions `Release Notes Check`：run `51771966261` 结论 **`success`**（14s）。
+- GitHub Release：`https://github.com/luo-sri/env-fingerprint/releases/tag/v2.8.0`（id `497216527`，tag `v2.8.0`，`draft:false`、`prerelease:false`）：
+  - 远端正文与本地 `docs/RELEASE_NOTES_2.8.0.md` 规范化换行后逐字一致（`bodyExactMatch=true`）。
+  - `browser-env-fingerprint-Setup-2.8.0.exe`（`124,955,025` B，`state=uploaded`），远端 API `digest` = 本地 SHA-256 = `sha256:7ec979c3a21758ad421eae5af674d7e909a27f13e244b8233e790610b008c59c`（一致）。
+  - `browser-env-fingerprint-Portable-2.8.0.exe`（`114,058,814` B，`state=uploaded`），远端 API `digest` = 本地 SHA-256 = `sha256:c48117871bd0ece697ae1fbb6171fc17507e62f35c397ea147e996499a2ee8fe`（一致）。
+- 线上自动更新链路实测（`src/controller/updater.js`）：模拟 `currentVersion:'2.7.0'` 调用 `checkForUpdate`，默认真实网络直连与 `gh api` 数据源两种方式均返回 `ok:true`、`latestVersion:'2.8.0'`、`releaseVersion:'2.8.0'`、`repoVersion:'2.8.0'`（远端 `main/package.json` 已为 2.8.0）、`hasUpdate:true`、`source:'both'`、`errors:[]`；`pickInstallerAsset` 精确命中 `browser-env-fingerprint-Setup-2.8.0.exe`，`installerDownloadUrl` 与附件 `browser_download_url` 完全一致。
+- 推送方式备注：`github.com:443` 直连/代理 push 超时或 502 时，tag 与 Release 上传改走 `gh.exe`（`api.github.com` 链路）完成；本次 `main` 推送为正常 `git push` 快进成功。
