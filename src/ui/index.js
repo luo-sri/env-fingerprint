@@ -13,6 +13,9 @@ let proxyStatus = {}; // profileId -> { usable, latency, host, region, mode }（
 let subscribeParsed = null; // 订阅解析结果缓存（供导入使用）
 let poolPage = 1; // 代理池分页（v2.4.5：几百条代理一次性渲染会明显掉帧）
 const POOL_PAGE_SIZE = 60;
+let lastPoolProxies = []; // loadProxyPool 最近一次读到的完整池（供行内索引兜底）
+let manualProxyEditState = null; // null=新增；{id, index} = 编辑
+let manualProxyModalBound = false;
 let poolFilterKey = ''; // 筛选条件指纹，变化时回到第一页
 let appSettings = {}; // 设置缓存（避免每次弹窗都走一次 IPC）
 let updateInfo = null; // 最近一次检查到的更新信息
@@ -778,7 +781,12 @@ async function init() {
     if (!host || !port) { resultEl.textContent = '请填写 IP 和端口'; return; }
     resultEl.textContent = '测试中...';
     try {
-      const r = await api.invoke('proxypool:test', { host, port });
+      const r = await api.invoke('proxypool:test', {
+        host, port: parseInt(port, 10) || port,
+        scheme: $('#new-profile-manual-scheme').value || 'http',
+        username: $('#new-profile-manual-user').value.trim(),
+        password: $('#new-profile-manual-pass').value
+      });
       resultEl.textContent = r.ok ? ('✅ 可用 (' + r.latency + 'ms)') : ('❌ ' + (r.error || '不可用'));
       resultEl.style.color = r.ok ? 'var(--ok)' : 'var(--err)';
     } catch (e) {
@@ -2183,8 +2191,11 @@ function initSettings() {
   });
   $('#btn-manual-test').addEventListener('click', async () => {
     const proxy = {
+      scheme: $('#manual-scheme').value || 'http',
       host: $('#manual-host').value.trim(),
-      port: parseInt($('#manual-port').value) || 0
+      port: parseInt($('#manual-port').value) || 0,
+      username: $('#manual-user').value.trim(),
+      password: $('#manual-pass').value
     };
     if (!proxy.host) { $('#manual-test-result').textContent = '\u8bf7\u586b\u5199IP'; return; }
     $('#manual-test-result').textContent = '\u6d4b\u8bd5\u4e2d\u2026';
@@ -2220,12 +2231,14 @@ function initSettings() {
     loadSettings();
   });
 
-  // 代理池
-  $('#btn-pool-add').addEventListener('click', async () => {
-    const pool = await api.invoke('proxypool:get');
-    pool.proxies.push({ name: '', host: '', port: 8080, scheme: 'http', username: '', password: '', note: '', source: 'manual', region: '', rotate: true });
-    await api.invoke('proxypool:set', pool);
-    renderProxyPool(pool.proxies);
+  // 代理池 —— 手动添加：同步打开独立弹窗，不再先 push 空 host 再写整池
+  initManualProxyModal();
+  $('#btn-pool-add').addEventListener('click', () => {
+    try {
+      openManualProxyModal();
+    } catch (e) {
+      toast('添加代理失败：' + ((e && e.message) || e), 'err');
+    }
   });
 
   // ---- 导入订阅（v2.3.0）----
@@ -2584,9 +2597,258 @@ function initSettings() {
   // UI 仍会偷偷每 2 小时拉一次代理池，和主进程定时器叠加，网络被重复打满。
 }
 
+// ---- 手动代理 添加/编辑弹窗 ----
+function proxySchemeList() {
+  if (window.ProxySchemes && Array.isArray(window.ProxySchemes.SUPPORTED_PROXY_SCHEMES)) {
+    return window.ProxySchemes.SUPPORTED_PROXY_SCHEMES;
+  }
+  return [
+    { value: 'http', label: 'HTTP', defaultPort: 8080, hint: 'HTTP 代理（CONNECT 隧道）' },
+    { value: 'https', label: 'HTTPS', defaultPort: 443, hint: 'HTTPS 代理（TLS 连接代理服务器再 CONNECT）' },
+    { value: 'socks5', label: 'SOCKS5', defaultPort: 1080, hint: 'SOCKS5 代理（支持用户名密码认证）' },
+    { value: 'socks5h', label: 'SOCKS5H', defaultPort: 1080, hint: 'SOCKS5 + 远程域名解析' },
+    { value: 'socks4', label: 'SOCKS4', defaultPort: 1080, hint: 'SOCKS4 代理（无密码认证）' },
+    { value: 'socks4a', label: 'SOCKS4A', defaultPort: 1080, hint: 'SOCKS4A 代理（代理解析域名）' }
+  ];
+}
+
+function updateManualProxySchemeHint(fillDefaultPort) {
+  const sel = $('#mp-scheme');
+  if (!sel) return;
+  const info = proxySchemeList().find(s => s.value === sel.value);
+  const hintEl = $('#mp-scheme-hint');
+  if (hintEl && info) {
+    hintEl.textContent = info.hint + ' 若不确定协议是否选对，可先点击左下角「测试连接」验证（会显示真实失败原因）。';
+  }
+  const portEl = $('#mp-port');
+  if (fillDefaultPort && info && portEl && (!portEl.value || portEl.dataset.autoFilled === '1')) {
+    portEl.value = String(info.defaultPort);
+    portEl.dataset.autoFilled = '1';
+  }
+}
+
+function readManualProxyForm() {
+  return {
+    scheme: $('#mp-scheme').value || 'http',
+    host: $('#mp-host').value,
+    port: $('#mp-port').value,
+    username: $('#mp-username').value,
+    password: $('#mp-password').value,
+    name: $('#mp-name').value,
+    region: $('#mp-region').value,
+    note: $('#mp-note').value,
+    rotate: $('#mp-rotate').checked
+  };
+}
+
+function validateManualProxyForm(formData) {
+  if (window.ProxySchemes && window.ProxySchemes.normalizeManualProxyInput) {
+    return window.ProxySchemes.normalizeManualProxyInput(formData);
+  }
+  const host = String(formData.host || '').trim();
+  const port = parseInt(formData.port, 10);
+  if (!host) return { ok: false, error: '请填写代理地址' };
+  if (!(port >= 1 && port <= 65535)) return { ok: false, error: '端口必须是 1~65535 的整数' };
+  return {
+    ok: true,
+    value: Object.assign({}, formData, {
+      host, port, name: String(formData.name || '').trim() || (formData.scheme + '://' + host + ':' + port),
+      source: 'manual', rotate: formData.rotate !== false
+    })
+  };
+}
+
+function openManualProxyModal(editInfo) {
+  initManualProxyModal();
+  const modal = $('#manual-proxy-modal');
+  const editProxy = editInfo && editInfo.proxy ? editInfo.proxy : null;
+
+  if (editProxy) {
+    manualProxyEditState = {
+      id: editProxy.id || null,
+      index: typeof editInfo.index === 'number' ? editInfo.index : null
+    };
+    $('#mp-title').textContent = '编辑代理';
+    $('#mp-scheme').value = editProxy.scheme || 'http';
+    $('#mp-host').value = editProxy.host || '';
+    $('#mp-port').value = editProxy.port || '';
+    $('#mp-name').value = editProxy.name || '';
+    $('#mp-username').value = editProxy.username || '';
+    $('#mp-password').value = editProxy.password || '';
+    $('#mp-region').value = editProxy.region || '';
+    $('#mp-note').value = editProxy.note || '';
+    $('#mp-rotate').checked = editProxy.rotate !== false;
+  } else {
+    manualProxyEditState = null;
+    $('#mp-title').textContent = '添加手动代理';
+    $('#mp-scheme').value = 'http';
+    $('#mp-host').value = '';
+    $('#mp-port').value = '8080';
+    $('#mp-name').value = '';
+    $('#mp-username').value = '';
+    $('#mp-password').value = '';
+    $('#mp-region').value = '';
+    $('#mp-note').value = '';
+    $('#mp-rotate').checked = true;
+  }
+  delete $('#mp-port').dataset.autoFilled;
+  $('#mp-paste-input').value = '';
+  const resEl = $('#mp-test-result');
+  resEl.style.display = 'none';
+  resEl.textContent = '';
+  updateManualProxySchemeHint(false);
+
+  modal.classList.remove('hidden');
+  if (window.MirageI18n) {
+    try { window.MirageI18n.apply(modal); } catch (e) {}
+  }
+  // 同步聚焦地址输入框，打开即可输入
+  $('#mp-host').focus();
+}
+
+function closeManualProxyModal() {
+  const modal = $('#manual-proxy-modal');
+  if (modal) modal.classList.add('hidden');
+  manualProxyEditState = null;
+}
+
+function initManualProxyModal() {
+  if (manualProxyModalBound) return;
+  const modal = $('#manual-proxy-modal');
+  if (!modal) return;
+  manualProxyModalBound = true;
+
+  $('#mp-scheme').addEventListener('change', () => updateManualProxySchemeHint(true));
+  $('#mp-port').addEventListener('input', (e) => { delete e.target.dataset.autoFilled; });
+
+  $('#mp-btn-parse').addEventListener('click', () => {
+    try {
+      const text = $('#mp-paste-input').value.trim();
+      if (!text) { toast('请先粘贴代理字符串再点「识别填入」', 'err'); return; }
+      if (!window.ProxySchemes || !window.ProxySchemes.parseProxyUri) {
+        throw new Error('协议解析组件未加载');
+      }
+      const parsed = window.ProxySchemes.parseProxyUri(text, $('#mp-scheme').value);
+      if (!parsed || !parsed.host) {
+        toast('无法识别该格式，支持：协议://用户:密码@地址:端口、用户:密码@地址:端口、host:port:user:pass、host:port', 'err');
+        return;
+      }
+      const info = proxySchemeList().find(s => s.value === parsed.scheme) || proxySchemeList()[0];
+      $('#mp-scheme').value = parsed.scheme;
+      $('#mp-host').value = parsed.host;
+      $('#mp-port').value = String(parsed.port || info.defaultPort || '');
+      delete $('#mp-port').dataset.autoFilled;
+      if (parsed.username) $('#mp-username').value = parsed.username;
+      if (parsed.password) $('#mp-password').value = parsed.password;
+      updateManualProxySchemeHint(false);
+      toast('识别成功：协议类型 ' + info.label + '（' + parsed.scheme + '），已回填表单', 'ok');
+    } catch (e) {
+      toast('识别失败：' + ((e && e.message) || e), 'err');
+    }
+  });
+
+  $('#mp-btn-test').addEventListener('click', async () => {
+    const btn = $('#mp-btn-test');
+    const resEl = $('#mp-test-result');
+    try {
+      const v = validateManualProxyForm(readManualProxyForm());
+      if (!v.ok) {
+        resEl.style.display = 'block';
+        resEl.style.color = 'var(--danger)';
+        resEl.textContent = '✗ 表单校验未通过：' + v.error;
+        toast(v.error, 'err');
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = '测试中…';
+      resEl.style.display = 'block';
+      resEl.style.color = 'var(--text-dim)';
+      resEl.textContent = '正在以 ' + v.value.scheme.toUpperCase() + ' 协议测试连接并验证出口 IP…';
+      const proxyPayload = v.value;
+      const r = await api.invoke('proxypool:test', proxyPayload);
+      if (r && r.ok) {
+        resEl.style.color = '#16a34a';
+        resEl.textContent = '✓ 测试通过：代理可用（协议 ' + v.value.scheme + '）'
+          + (r.egressIp ? '\n出口 IP：' + r.egressIp : '')
+          + (r.latency != null ? '    延迟：' + r.latency + ' ms' : '')
+          + (r.note ? '\n说明：' + r.note : '');
+        toast('代理测试通过' + (r.egressIp ? '，出口 IP ' + r.egressIp : ''), 'ok');
+      } else {
+        resEl.style.color = 'var(--danger)';
+        resEl.textContent = '✗ 测试失败：' + ((r && r.error) || '连接失败或不可用')
+          + '\n提示：若地址、端口、账号密码确认无误，请检查是否选错了协议类型（例如把 SOCKS5 选成了 HTTP，或混淆了 HTTPS / SOCKS5H / SOCKS4A），可切换协议后再次点击「测试连接」。';
+      }
+    } catch (e) {
+      resEl.style.display = 'block';
+      resEl.style.color = 'var(--danger)';
+      resEl.textContent = '✗ 测试异常：' + String((e && e.message) || e) + '\n建议确认协议类型是否选对后重试。';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = (window.MirageI18n ? window.MirageI18n.t('测试连接') : '测试连接');
+    }
+  });
+
+  $('#mp-btn-save').addEventListener('click', async () => {
+    const saveBtn = $('#mp-btn-save');
+    try {
+      const v = validateManualProxyForm(readManualProxyForm());
+      if (!v.ok) { toast(v.error, 'err'); return; }
+      saveBtn.disabled = true;
+      const editingIndex = manualProxyEditState ? manualProxyEditState.index : null;
+      const editingId = manualProxyEditState ? manualProxyEditState.id : null;
+      const formData = v.value;
+      const r = await api.invoke('proxypool:saveManual', { proxy: formData, index: editingIndex, id: editingId });
+      if (!r || !r.ok) {
+        toast('保存失败：' + ((r && r.error) || '未知错误'), 'err');
+        return;
+      }
+      const wasEditing = !!manualProxyEditState;
+      closeManualProxyModal();
+      // 清空/复位筛选条件，确保刚保存的条目不被搜索框、来源/状态/地区筛选或分页遮挡
+      if ($('#pool-search')) $('#pool-search').value = '';
+      if ($('#pool-filter-source')) $('#pool-filter-source').value = '';
+      if ($('#pool-filter-region')) $('#pool-filter-region').value = '';
+      if ($('#pool-filter-status')) $('#pool-filter-status').value = '';
+      poolFilterKey = '';
+      poolPage = 1;
+      await loadProxyPool();
+
+      // 高亮刚保存的条目并滚动到可见位置
+      let targetEl = null;
+      if (r.proxy && r.proxy.id) {
+        targetEl = document.querySelector('#pool-list .pool-item[data-pid="' + String(r.proxy.id).replace(/"/g, '') + '"]');
+      }
+      if (!targetEl && typeof r.index === 'number') {
+        targetEl = document.querySelector('#pool-list .pool-item[data-real-idx="' + r.index + '"]');
+      }
+      if (targetEl) {
+        targetEl.classList.add('pool-item-highlight');
+        try { targetEl.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+        setTimeout(() => { try { targetEl.classList.remove('pool-item-highlight'); } catch (e) {} }, 4000);
+      }
+      toast(wasEditing ? '✓ 代理已保存' : '✓ 已添加代理' + (formData.name ? '：' + formData.name : ''), 'ok');
+    } catch (e) {
+      toast('保存代理失败：' + String((e && e.message) || e), 'err');
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  $('#mp-btn-cancel').addEventListener('click', closeManualProxyModal);
+  $('#mp-btn-close').addEventListener('click', closeManualProxyModal);
+  $('#mp-overlay').addEventListener('click', closeManualProxyModal);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('#manual-proxy-modal').classList.contains('hidden')) closeManualProxyModal();
+  });
+}
+
+// 暴露给外部调试/扩展调用（编辑弹窗）
+window.openManualProxyModal = openManualProxyModal;
+
 async function loadProxyPool() {
   const pool = await api.invoke('proxypool:get');
   const proxies = pool.proxies || [];
+  lastPoolProxies = proxies;
   refreshCoreStatus(); // 更新内置内核状态
   refreshGlobalProxyStatus(); // 更新全局代理开关状态
 
@@ -2660,10 +2922,23 @@ function renderProxyPool(filteredProxies, allProxies) {
   const start = (poolPage - 1) * POOL_PAGE_SIZE;
   const pageItems = filteredProxies.slice(start, start + POOL_PAGE_SIZE);
 
+  // allProxies 未传时回退到最近 loadProxyPool 的完整池，避免索引退化为页内序号导致改错行
+  const baseList = Array.isArray(allProxies) ? allProxies : lastPoolProxies;
+  const inlineSchemeOptions = (cur) => {
+    const c = cur || 'http';
+    return ['http', 'https', 'socks5', 'socks5h', 'socks4', 'socks4a'].map(v =>
+      '<option value="' + v + '"' + (c === v ? ' selected' : '') + '>' + v.toUpperCase() + '</option>'
+    ).join('');
+  };
+
   pageItems.forEach((proxy, displayIdx) => {
-    const realIdx = allProxies ? allProxies.indexOf(proxy) : displayIdx;
+    let realIdx = baseList.indexOf(proxy);
+    if (realIdx < 0 && proxy && proxy.id) realIdx = baseList.findIndex(p => p && p.id === proxy.id);
+    if (realIdx < 0) realIdx = start + displayIdx;
     const item = document.createElement('div');
     item.className = 'pool-item';
+    item.dataset.realIdx = String(realIdx);
+    if (proxy.id) item.dataset.pid = String(proxy.id);
     const testName = proxy.name || ('\u4ee3\u7406' + (realIdx + 1));
     const testBadge = proxy._testResult
       ? '<span class="pool-test-badge ' + proxy._testResult + '" title="' + esc(proxy._failReason || (proxy._testResult === 'ok' ? '出口 IP 已验证' : '')) + '">' +
@@ -2702,13 +2977,14 @@ function renderProxyPool(filteredProxies, allProxies) {
       '<div class="pool-item-actions">' +
         testBadge +
         nodeBtn +
+        '<button class="pool-modal-edit action-btn" data-idx="' + realIdx + '" data-pid="' + esc(proxy.id || '') + '" title="弹窗编辑（协议说明/测试）" style="font-size:10px;padding:2px 8px;">编辑</button>' +
         '<button class="pool-test-btn action-btn" data-idx="' + realIdx + '" style="font-size:10px;padding:2px 8px;">\u6d4b\u8bd5</button>' +
         '<span class="pool-edit" data-idx="' + realIdx + '" title="\u7f16\u8f91">\u270e</span>' +
         '<span class="pool-del" data-idx="' + realIdx + '" title="\u5220\u9664">\u2715</span>' +
       '</div>' +
       '<div class="pool-edit-form">' +
         '<input class="pe-name" placeholder="\u540d\u79f0" value="' + esc(proxy.name) + '">' +
-        '<select class="pe-scheme"><option value="http"' + (proxy.scheme === 'http' ? ' selected' : '') + '>HTTP</option><option value="socks5"' + (proxy.scheme === 'socks5' ? ' selected' : '') + '>SOCKS5</option><option value="https"' + (proxy.scheme === 'https' ? ' selected' : '') + '>HTTPS</option></select>' +
+        '<select class="pe-scheme">' + inlineSchemeOptions(proxy.scheme) + '</select>' +
         '<input class="pe-host" placeholder="IP\u5730\u5740" value="' + esc(proxy.host) + '">' +
         '<input class="pe-port" type="number" placeholder="\u7aef\u53e3" value="' + (proxy.port || '') + '">' +
         '<input class="pe-user" placeholder="\u7528\u6237\u540d" value="' + esc(proxy.username) + '">' +
@@ -2721,14 +2997,38 @@ function renderProxyPool(filteredProxies, allProxies) {
     list.appendChild(item);
   });
 
+  // 在最新拉取的池中定位当前条目索引（优先 id，再校验 host/port 防串行写入导致索引漂移）
+  const findFreshIndex = (poolList, delEl, proxy, pid) => {
+    if (pid) {
+      const byId = poolList.findIndex(p => p && String(p.id) === String(pid));
+      if (byId >= 0) return byId;
+    }
+    const idxAttr = parseInt(delEl.dataset.idx, 10);
+    if (Number.isInteger(idxAttr) && poolList[idxAttr]
+        && poolList[idxAttr].host === proxy.host && Number(poolList[idxAttr].port) === Number(proxy.port)) {
+      return idxAttr;
+    }
+    return poolList.findIndex(p => p && p.host === proxy.host && Number(p.port) === Number(proxy.port)
+      && String(p.scheme || 'http') === String(proxy.scheme || 'http'));
+  };
+
   // 绑定事件
   list.querySelectorAll('.pool-del').forEach(el => {
     el.addEventListener('click', async () => {
-      const i = parseInt(el.dataset.idx);
-      const pool = await api.invoke('proxypool:get');
-      pool.proxies.splice(i, 1);
-      await api.invoke('proxypool:set', pool);
-      loadProxyPool();
+      try {
+        const item = el.closest('.pool-item');
+        const idxInBase = parseInt(el.dataset.idx, 10);
+        const shown = (Array.isArray(allProxies) ? allProxies : lastPoolProxies)[idxInBase] || {};
+        const pool = await api.invoke('proxypool:get');
+        const listArr = pool.proxies || [];
+        const i = findFreshIndex(listArr, el, shown, item.dataset.pid);
+        if (i < 0 || !listArr[i]) { toast('该代理已不存在（可能已被后台同步移除）', 'err'); loadProxyPool(); return; }
+        listArr.splice(i, 1);
+        await api.invoke('proxypool:set', pool);
+        await loadProxyPool();
+      } catch (e) {
+        toast('删除代理失败：' + String((e && e.message) || e), 'err');
+      }
     });
   });
   list.querySelectorAll('.pool-edit').forEach(el => {
@@ -2736,23 +3036,51 @@ function renderProxyPool(filteredProxies, allProxies) {
       el.closest('.pool-item').classList.toggle('editing');
     });
   });
+  list.querySelectorAll('.pool-modal-edit').forEach(el => {
+    el.addEventListener('click', async () => {
+      try {
+        const pool = await api.invoke('proxypool:get');
+        const poolList = pool.proxies || [];
+        const idxAttr = parseInt(el.dataset.idx, 10);
+        const shown = (Array.isArray(allProxies) ? allProxies : lastPoolProxies)[idxAttr] || {};
+        const fakeDel = { dataset: { idx: el.dataset.idx } };
+        const idx = findFreshIndex(poolList, fakeDel, shown, el.dataset.pid);
+        if (idx < 0) { toast('未找到该代理条目', 'err'); return; }
+        openManualProxyModal({ proxy: poolList[idx], index: idx });
+      } catch (e) {
+        toast('打开编辑失败：' + String((e && e.message) || e), 'err');
+      }
+    });
+  });
   list.querySelectorAll('.pe-save').forEach(el => {
     el.addEventListener('click', async () => {
-      const item = el.closest('.pool-item');
-      const i = parseInt(item.querySelector('.pool-del').dataset.idx);
-      const pool = await api.invoke('proxypool:get');
-      pool.proxies[i].name = item.querySelector('.pe-name').value.trim();
-      pool.proxies[i].scheme = item.querySelector('.pe-scheme').value;
-      pool.proxies[i].host = item.querySelector('.pe-host').value.trim();
-      pool.proxies[i].port = parseInt(item.querySelector('.pe-port').value) || 0;
-      pool.proxies[i].username = item.querySelector('.pe-user').value.trim();
-      pool.proxies[i].password = item.querySelector('.pe-pass').value;
-      pool.proxies[i].region = item.querySelector('.pe-region').value.trim();
-      pool.proxies[i].rotate = item.querySelector('.pe-rotate').checked;
-      if (!pool.proxies[i].source) pool.proxies[i].source = 'manual';
-      await api.invoke('proxypool:set', pool);
-      toast('\u4ee3\u7406\u5df2\u4fdd\u5b58', 'ok');
-      loadProxyPool();
+      try {
+        const item = el.closest('.pool-item');
+        const delEl = item.querySelector('.pool-del');
+        const idxInBase = parseInt(delEl.dataset.idx, 10);
+        const shown = (Array.isArray(allProxies) ? allProxies : lastPoolProxies)[idxInBase] || {};
+        const pool = await api.invoke('proxypool:get');
+        const poolList = pool.proxies || [];
+        const i = findFreshIndex(poolList, delEl, shown, item.dataset.pid);
+        if (i < 0) { toast('该代理条目已不存在，请刷新列表', 'err'); loadProxyPool(); return; }
+        const updatedObj = Object.assign({}, poolList[i], {
+          name: item.querySelector('.pe-name').value.trim(),
+          scheme: item.querySelector('.pe-scheme').value,
+          host: item.querySelector('.pe-host').value.trim(),
+          port: parseInt(item.querySelector('.pe-port').value, 10) || 0,
+          username: item.querySelector('.pe-user').value.trim(),
+          password: item.querySelector('.pe-pass').value,
+          region: item.querySelector('.pe-region').value.trim(),
+          rotate: item.querySelector('.pe-rotate').checked
+        });
+        if (!updatedObj.source) updatedObj.source = 'manual';
+        const r = await api.invoke('proxypool:saveManual', { proxy: updatedObj, index: i });
+        if (!r || !r.ok) { toast('保存失败：' + ((r && r.error) || '未知错误'), 'err'); return; }
+        toast('代理已保存', 'ok');
+        await loadProxyPool();
+      } catch (e) {
+        toast('保存代理失败：' + String((e && e.message) || e), 'err');
+      }
     });
   });
   list.querySelectorAll('.pool-node-btn').forEach(el => {

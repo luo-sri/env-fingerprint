@@ -1,6 +1,6 @@
 # 指纹环境浏览器
 
-![version](https://img.shields.io/badge/version-2.8.1-blue)
+![version](https://img.shields.io/badge/version-2.9.0-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![browser](https://img.shields.io/badge/browser-Google%20Chrome-4285F4)
 ![kernel](https://img.shields.io/badge/mihomo-内置代理内核-FF6B35)
@@ -55,7 +55,7 @@
 
 - **一个环境 = 一个原生 Google Chrome 实例**：直接启动本机安装的 Google Chrome，使用完整原生界面与全部原生能力（多标签页、多窗口、书签栏、扩展管理、下载管理、密码管理、开发者工具与全部系统快捷键），不套用自绘浏览器外壳。
 - **进程与数据强隔离**：每个环境使用独立的 `--user-data-dir`（`chrome-profiles/<环境ID>`）与独立进程，Cookie、缓存、LocalStorage、书签、扩展与登录态互不共享。不同环境可同时运行并互不影响，删除环境时自动关闭对应 Chrome 进程并清理其数据目录。
-- **独立任务栏图标（零闪现 + 跨身份持久保持）**：环境浏览器窗口在 Windows 任务栏显示本应用图标。启动时先以隐藏状态创建主窗口、写入应用图标后再显示；同时为每个环境窗口写入独立的 AppUserModelID 与 RelaunchIconResource 并由后台守护持续巡检。后续手动登录账号、打开访客窗口或切换个人资料窗口时，任务栏仍保持本应用图标并独立分组，不回落为原生 Chrome 图标，也不影响日常 Chrome。
+- **独立任务栏图标（零闪现 + 跨身份持久保持 + 脱离主程序常驻守护）**：环境浏览器窗口在 Windows 任务栏显示本应用图标。启动时先以隐藏状态创建主窗口、写入应用图标后再显示；同时为每个环境窗口写入独立的 AppUserModelID 与 RelaunchIconResource 并持续巡检恢复。除应用内看护外，还内置**独立无窗口图标守护程序**（首次同步后写入当前用户 `HKCU` 开机自启，免 UAC，卸载时自动移除自启与后台进程）——即使不打开本应用，直接双击运行环境数据目录里的 `chrome.exe` 或环境目录内的 `环境浏览器.lnk` 快捷方式，任务栏同样显示本应用图标并保持独立 AUMID 分组；登录账号、访客窗口或个人资料窗口也不会回落为原生 Chrome 图标，不影响日常 Chrome。
 - **默认免登录收藏与书签栏展开**：默认使用免登录的本地 `Default` Profile（无需登录 Google 账号即可直接用星标收藏网站与本地功能），自动展开书签栏，首次收藏默认落入「书签栏」目录；同时抑制 Chrome 工具栏「登录 Chrome？」等登录推广提示，用户仍可自主选择手动登录。
 - **自动打开 IP 检测首页**：启动后自动打开内置的 IP 与指纹检测页（本地回环 HTTP 服务提供，绕过代理直连，确保面板自身始终可达）；环境已在运行时再次点击「启动」会将该窗口聚焦到前台，不重复创建进程。
 
@@ -72,7 +72,7 @@
 - **一环境一独立出口**：为每个环境分配独立的内核监听端口（41000–42999）与独立节点组，切换环境 A 的节点不影响环境 B。
 - **逐节点管理与自选/随机换 IP**：订阅节点逐条入库；点击「换 IP」可弹出节点选择器，按名称或地区搜索后自选节点，或一键随机更换为可用节点。
 - **禁止静默降级**：指定节点或手动代理失效时返回候选列表由用户确认，绝不自动替换为其他免费代理；只要启用了代理，取不到出口 IP 或出口 IP 与本机真实公网 IP 相同时，拒绝启动并关闭浏览器，避免真实 IP 暴露。
-- **代理池维护与认证支持**：支持「清理失效 IP」「清空代理」、地区补全与健康维护；带账号密码的代理通过本地中继或认证应答自动补全凭据，无需手动处理认证弹窗。
+- **多协议手动代理与代理池维护**：手动添加/编辑代理支持 `http`、`https`、`socks5`、`socks5h`、`socks4`、`socks4a` 六种协议（支持粘贴 `协议://用户:密码@地址:端口` 一键识别回填、协议选择说明与测试连接失败原因提示）；HTTPS 代理先 TLS 连接再 CONNECT，SOCKS4/4a 原生握手，认证、HTTPS 与需保远程 DNS 语义的协议由本地中继自动补全凭据；保存时原子写库并自动复位筛选条件确保条目立即可见。支持「清理失效 IP」「清空代理」、地区补全与健康维护，后台批量测速不会覆盖新添加的代理。
 
 ### 安全、界面与运维
 
@@ -91,12 +91,12 @@
 
 ### 下载安装包
 
-前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v2.8.1`）：
+前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v2.9.0`）：
 
 | Release 附件（英文文件名） | 本地构建产物（中文文件名） | 说明 |
 |---|---|---|
-| `browser-env-fingerprint-Setup-2.8.1.exe` | `指纹环境浏览器-安装包-2.8.1.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
-| `browser-env-fingerprint-Portable-2.8.1.exe` | `指纹环境浏览器-便携版-2.8.1.exe` | 免安装便携版，双击直接运行 |
+| `browser-env-fingerprint-Setup-2.9.0.exe` | `指纹环境浏览器-安装包-2.9.0.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
+| `browser-env-fingerprint-Portable-2.9.0.exe` | `指纹环境浏览器-便携版-2.9.0.exe` | 免安装便携版，双击直接运行 |
 
 > Release 附件统一使用英文文件名（避免平台对非 ASCII 字符的清洗），本地中文名仅供辨认，两者内容一致。
 
@@ -165,10 +165,11 @@ src/
 ├── controller/        # Electron 主进程与核心逻辑
 │   ├── main.js        # 窗口、IPC、启动流程编排与安全护栏
 │   ├── chrome-launcher.js  # 原生 Chrome 定位、版本读取、独立进程启停与代理参数构建
-│   ├── chrome-icon.js      # 任务栏图标看护（WM_SETICON）与窗口聚焦脚本生成
+│   ├── chrome-icon.js      # 任务栏图标双层看护（PS watcher + 常驻 WinExe 守护、持久目标与快捷方式）
 │   ├── cdp-client.js       # CDP autoAttach 会话注入、UA-CH 覆盖、指纹校验与出口取证
 │   ├── proxy-core.js / proxy-channel.js / proxy-relay.js  # mihomo 内核、独立通道与认证中继
 │   ├── subscription.js / egress.js / favicon-cache.js     # 订阅解析、出口取证与官方图标缓存
+│   ├── manual-proxy.js / proxy-schemes.js(shared)         # 手动代理增删改与 6 协议解析、Chrome 代理参数映射
 │   ├── profile-manager.js / store.js / secrets.js         # 环境配置与 DPAPI 加密存储
 │   └── updater.js     # GitHub Release 自动更新
 ├── ui/                # 控制器界面（index.html/css/js、i18n.js）与检测页（fp-panel.html）
@@ -204,7 +205,7 @@ tests/                 # 单元测试与端到端集成测试
 
 该问题在 v2.8.1 已根治：自动更新不再生成和执行 `.cmd` 批处理脚本，改为使用无控制台窗口的更新执行器（按进程句柄精确等待旧应用退出、校验安装程序退出码成功后再启动应用一次），全程不会弹出命令行或终端窗口。
 
-注意：应用内更新重启时执行的是**旧版本自身的更新程序**。若你正使用 v2.8.0 或更早版本，建议本次直接在本页 Release 下载最新的 `browser-env-fingerprint-Setup-2.8.1.exe` 手动双击覆盖安装一次（个人配置与数据默认保留，手动覆盖安装不经过更新脚本，不会弹命令窗口）；升级到 v2.8.1 之后，再使用应用内「检查更新 → 立即重启并完成更新」即全程无命令窗口。
+注意：应用内更新重启时执行的是**旧版本自身的更新程序**。若你正使用 v2.8.0 或更早版本，建议本次直接在本页 Release 下载最新的 `browser-env-fingerprint-Setup-2.9.0.exe` 手动双击覆盖安装一次（个人配置与数据默认保留，手动覆盖安装不经过更新脚本，不会弹命令窗口）；升级到 v2.8.1 及以上版本之后，再使用应用内「检查更新 → 立即重启并完成更新」即全程无命令窗口。
 </details>
 
 <details>
@@ -261,8 +262,11 @@ Chrome 的 `--proxy-server` 参数不支持内嵌账号密码。应用对带认�
 常用开发命令：
 
 ```bash
-npm test                     # 单元测试（当前 133 项全部通过）
+npm test                     # 单元测试（当前 145 项全部通过）
 npm run check:release-notes  # 校验 Release 说明格式与敏感信息红线
+npm run test:proxy-protocols # 六种代理协议出口取证、认证、远程 DNS 与中继透传集成测试（本地 mock）
+npm run test:manual-proxy-ui-e2e # 代理池手动添加弹窗真实 Electron UI 点击流端到端测试
+npm run test:icon-guard-e2e  # 脱离主程序的常驻图标守护与目录快捷方式任务栏图标端到端测试
 npm run test:chrome-e2e      # 原生 Chrome 组件级端到端测试（真实启动 Chrome）
 npm run test:identity-e2e    # 免登录默认身份、书签收藏与跨身份任务栏图标持久化端到端测试
 npm run test:update-e2e      # 自动更新重启端到端测试（验证安装/失败/超时/便携替换与零命令窗口）

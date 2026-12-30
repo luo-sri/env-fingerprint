@@ -194,10 +194,13 @@
         <!-- 手动代理 -->
         <div id="new-profile-manual-section" class="hidden" style="margin-top: 4px; padding: 12px; background: var(--bg); border-radius: 8px; border: 1px solid var(--border);">
           <div style="display: flex; gap: 8px; margin-bottom: 6px;">
-            <select id="new-profile-manual-scheme" class="set-input" style="width: 100px;">
+            <select id="new-profile-manual-scheme" class="set-input" style="width: 110px;">
               <option value="http">HTTP</option>
-              <option value="socks5">SOCKS5</option>
               <option value="https">HTTPS</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="socks5h">SOCKS5H</option>
+              <option value="socks4">SOCKS4</option>
+              <option value="socks4a">SOCKS4A</option>
             </select>
             <input type="text" id="new-profile-manual-host" class="set-input" placeholder="IP 地址" style="flex: 1;">
             <input type="number" id="new-profile-manual-port" class="set-input" placeholder="端口" style="width: 90px;">
@@ -335,10 +338,13 @@
                 <div style="font-size: 13px; font-weight: 600; margin-bottom: 10px;">手动代理配置</div>
                 <div class="form-row" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
                   <label style="width: 60px; font-size: 12px;">协议</label>
-                  <select id="manual-scheme" class="set-input" style="min-width: 100px;">
+                  <select id="manual-scheme" class="set-input" style="min-width: 110px;">
                     <option value="http">HTTP</option>
-                    <option value="socks5">SOCKS5</option>
                     <option value="https">HTTPS</option>
+                    <option value="socks5">SOCKS5</option>
+                    <option value="socks5h">SOCKS5H</option>
+                    <option value="socks4">SOCKS4</option>
+                    <option value="socks4a">SOCKS4A</option>
                   </select>
                 </div>
                 <div class="form-row" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
@@ -794,9 +800,92 @@
     </div>
   </div>
 
+  <!-- 手动代理 添加/编辑 弹窗（直接放在 body 末尾、#settings-modal 之外，z-index 2000 覆盖设置弹窗） -->
+  <div id="manual-proxy-modal" class="modal hidden">
+    <div class="modal-overlay" id="mp-overlay"></div>
+    <div class="modal-content" style="max-width: 640px;">
+      <div class="modal-header">
+        <h2 id="mp-title">添加手动代理</h2>
+        <button id="mp-btn-close" class="modal-close" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="mp-field">
+          <label for="mp-paste-input">快捷粘贴识别</label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="mp-paste-input" class="set-input" style="flex:1;min-width:0;"
+              placeholder="粘贴 socks5://user:pass@host:1080、user:pass@host:port 或 host:port:user:pass">
+            <button type="button" id="mp-btn-parse" class="action-btn" style="flex-shrink:0;">识别填入</button>
+          </div>
+        </div>
+
+        <div class="mp-field">
+          <label for="mp-scheme">协议类型</label>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <select id="mp-scheme" class="set-input" style="min-width:150px;">
+              <option value="http">HTTP</option>
+              <option value="https">HTTPS</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="socks5h">SOCKS5H</option>
+              <option value="socks4">SOCKS4</option>
+              <option value="socks4a">SOCKS4A</option>
+            </select>
+          </div>
+          <div id="mp-scheme-hint" class="mp-hint"></div>
+        </div>
+
+        <div class="mp-grid">
+          <div class="mp-field">
+            <label for="mp-host">代理地址（IP / 域名）<span style="color:var(--danger)"> *</span></label>
+            <input type="text" id="mp-host" class="set-input" placeholder="例如 1.2.3.4 或 proxy.example.com" autocomplete="off">
+          </div>
+          <div class="mp-field">
+            <label for="mp-port">端口（1~65535）<span style="color:var(--danger)"> *</span></label>
+            <input type="number" id="mp-port" class="set-input" min="1" max="65535" placeholder="例如 8080">
+          </div>
+          <div class="mp-field">
+            <label for="mp-name">名称（可选）</label>
+            <input type="text" id="mp-name" class="set-input" placeholder="留空自动用 协议://地址:端口" autocomplete="off">
+          </div>
+          <div class="mp-field">
+            <label for="mp-region">地区（可选）</label>
+            <input type="text" id="mp-region" class="set-input" placeholder="例如 US-美国 / JP-日本" autocomplete="off">
+          </div>
+          <div class="mp-field">
+            <label for="mp-username">用户名（可选）</label>
+            <input type="text" id="mp-username" class="set-input" placeholder="认证账号（SOCKS4 作 USERID）" autocomplete="off">
+          </div>
+          <div class="mp-field">
+            <label for="mp-password">密码（可选）</label>
+            <input type="password" id="mp-password" class="set-input" placeholder="认证密码" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="mp-field">
+          <label for="mp-note">备注（可选）</label>
+          <input type="text" id="mp-note" class="set-input" placeholder="备注信息" autocomplete="off">
+        </div>
+
+        <div class="mp-field" style="flex-direction:row;align-items:center;gap:8px;">
+          <input type="checkbox" id="mp-rotate" checked>
+          <label for="mp-rotate" style="font-weight:500;color:var(--text);">参与代理池自动轮询</label>
+        </div>
+
+        <div id="mp-test-result" class="mp-test-result" style="display:none;"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button type="button" id="mp-btn-test" class="action-btn">测试连接</button>
+        <div style="display:flex;gap:10px;">
+          <button type="button" id="mp-btn-cancel" class="action-btn">取消</button>
+          <button type="button" id="mp-btn-save" class="primary-btn">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 全局悬浮提示（追加到 body，避免被设置面板滚动容器裁切） -->
   <div id="app-tooltip" class="app-tooltip hidden" role="tooltip"></div>
 
+  <script src="../shared/proxy-schemes.js" defer></script>
   <script src="i18n.js" defer></script>
   <script src="index.js" defer></script>
 </body>

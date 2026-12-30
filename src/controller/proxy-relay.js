@@ -8,7 +8,7 @@
  *
  * 附带收益：
  *   - 每个环境都有稳定的本地端口，便于出口 IP 取证与状态展示；
- *   - 上游协议可以是 http / https / socks5（含认证），统一到本地 HTTP 代理语义。
+ *   - 上游协议可以是 http / https / socks5 / socks5h / socks4 / socks4a（含支持的认证），统一到本地 HTTP 代理语义。
  *
  * 只监听 127.0.0.1，不对外暴露。
  */
@@ -16,7 +16,8 @@
 
 const net = require('net');
 const tls = require('tls');
-const { socks5Connect } = require('./egress');
+const { socks5Connect, socks4Connect } = require('./egress');
+const { normalizeProxyScheme } = require('../shared/proxy-schemes');
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -58,7 +59,7 @@ function readHeaders(socket, timeoutMs, cb) {
 
 /** 与上游建立到 host:port 的隧道，返回 socket */
 function connectThroughUpstream(upstream, host, port, timeoutMs) {
-  const scheme = String(upstream.scheme || 'http').toLowerCase();
+  const scheme = normalizeProxyScheme(upstream.scheme || 'http') || 'http';
   const timeout = timeoutMs || 15000;
   const authHeader = upstream.username
     ? 'Proxy-Authorization: Basic ' + Buffer.from(upstream.username + ':' + (upstream.password || '')).toString('base64') + '\r\n'
@@ -66,6 +67,12 @@ function connectThroughUpstream(upstream, host, port, timeoutMs) {
 
   if (scheme === 'socks5' || scheme === 'socks5h') {
     return socks5Connect(upstream, host, port, timeout).then(r => {
+      if (r.error) throw new Error(r.error);
+      return r.socket;
+    });
+  }
+  if (scheme === 'socks4' || scheme === 'socks4a') {
+    return socks4Connect(upstream, host, port, timeout).then(r => {
       if (r.error) throw new Error(r.error);
       return r.socket;
     });
@@ -79,8 +86,10 @@ function connectThroughUpstream(upstream, host, port, timeoutMs) {
         (authHeader || '') + 'Proxy-Connection: Keep-Alive\r\n\r\n'
       );
     };
+    // rejectUnauthorized:false 仅针对"中继→HTTPS 代理"这一段 TLS（兼容自签代理证书），不影响隧道内目标站证书校验
+    const proxySni = net.isIP(upstream.host) ? undefined : upstream.host;
     const raw = scheme === 'https'
-      ? tls.connect({ host: upstream.host, port: Number(upstream.port), servername: upstream.host }, onConnect)
+      ? tls.connect({ host: upstream.host, port: Number(upstream.port), servername: proxySni, rejectUnauthorized: false }, onConnect)
       : net.connect({ host: upstream.host, port: Number(upstream.port) }, onConnect);
 
     let settled = false;
@@ -156,7 +165,17 @@ class LocalProxyRelay {
       const target = m[2];
 
       if (method === 'CONNECT') {
-        const [host, portStr] = target.split(':');
+        let host = '';
+        let portStr = '';
+        if (target.startsWith('[')) {
+          const close = target.indexOf(']');
+          host = close > 0 ? target.slice(1, close) : target;
+          portStr = close > 0 && target[close + 1] === ':' ? target.slice(close + 2) : '';
+        } else {
+          const parts = target.split(':');
+          host = parts[0];
+          portStr = parts[1] || '';
+        }
         const port = parseInt(portStr) || 443;
         connectThroughUpstream(upstream, host, port)
           .then((up) => {
@@ -183,7 +202,7 @@ class LocalProxyRelay {
       const host = um[1];
       const port = parseInt(um[2]) || 80;
       const pathOnly = um[3] || '/';
-      const scheme = String(upstream.scheme || 'http').toLowerCase();
+      const scheme = normalizeProxyScheme(upstream.scheme || 'http') || 'http';
 
       const pipeBoth = (up) => {
         up.pipe(client);
@@ -208,15 +227,17 @@ class LocalProxyRelay {
           if (rest.length) up.write(rest);
           pipeBoth(up);
         };
+        // rejectUnauthorized:false 仅针对到 HTTPS 代理服务器这一跳的自签证书容错
+        const proxySni = net.isIP(upstream.host) ? undefined : upstream.host;
         const up = scheme === 'https'
-          ? tls.connect({ host: upstream.host, port: Number(upstream.port), servername: upstream.host }, onConn)
+          ? tls.connect({ host: upstream.host, port: Number(upstream.port), servername: proxySni, rejectUnauthorized: false }, onConn)
           : net.connect({ host: upstream.host, port: Number(upstream.port) }, onConn);
         up.setTimeout(15000, () => { try { up.destroy(); } catch (e) {} try { client.end('HTTP/1.1 504 Gateway Timeout\r\n\r\n'); } catch (e) {} });
         up.on('error', () => { try { client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (e) {} });
         return;
       }
 
-      // SOCKS5 上游：先建隧道，再把请求改写为 origin-form
+      // SOCKS5 / SOCKS5H / SOCKS4 / SOCKS4A 上游：先建隧道，再把请求改写为 origin-form
       const newHead = head.replace(firstLine, method + ' ' + pathOnly + ' HTTP/1.1');
       connectThroughUpstream(upstream, host, port)
         .then((up) => {
@@ -245,4 +266,4 @@ class LocalProxyRelay {
   }
 }
 
-module.exports = { LocalProxyRelay };
+module.exports = { LocalProxyRelay, connectThroughUpstream };

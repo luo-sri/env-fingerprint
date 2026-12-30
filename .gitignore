@@ -37,6 +37,17 @@ _backup_*.zip
 # 开发记忆与本地产出（不对外）
 .workbuddy/
 
+# 本地工作区交接/进度/状态文档（仅保留在本机，不上传到公开仓库）
+/local-docs/
+/local-backups/
+/LOCAL_WORKSPACE_GUIDE.md
+/docs/PROJECT_PROGRESS_LOG.md
+/docs/PROJECT_HANDOFF.md
+/docs/PROJECT_STATUS.md
+/docs/PROJECT_ANALYSIS.md
+/docs/PROJECT_DECISIONS.md
+/docs/PROJECT_ISSUES.md
+
 # 测试跑出来的临时数据（含过期代理列表，别提交）
 tests/integration/*.txt
 tests/integration/working-proxies.json

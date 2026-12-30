@@ -1,3 +1,27 @@
+## v2.9.0（2026-12-30 手动代理六种协议与独立弹窗 / 脱离主程序的常驻任务栏图标守护与目录快捷方式）
+
+> 用户向版本说明见 [RELEASE_NOTES_2.9.0.md](RELEASE_NOTES_2.9.0.md)（遵循 `.github/release-template.md` 与 `scripts/check-release-notes.js` 规范）。
+
+### 1. 手动添加代理弹窗与六种协议支持
+- 新增 `src/shared/proxy-schemes.js`：统一 6 种协议元数据（`http`/`https`/`socks5`/`socks5h`/`socks4`/`socks4a`、默认端口与中文提示）、`normalizeProxyScheme`、`parseProxyUri`（兼容 `scheme://user:pass@host:port`、`user:pass@host:port`、`host:port:user:pass`、`host:port`）、`normalizeManualProxyInput`（端口 1–65535 整数校验，拒绝 CRLF 头注入）与 `chromeProxyScheme`（`socks5h→socks5`、`socks4a→socks4` 等 Chrome 参数映射）。同时支持 CommonJS 与浏览器 `window.ProxySchemes`。
+- 新增 `src/controller/manual-proxy.js`：纯函数 `upsertManualProxy` / `removePoolEntry` / `mergeManualTestResult`，稳定 `mp_<hex>` id，连接参数变化时重置 `_testResult`/`_failReason`/`egressIp`，未变则保留测试结果。
+- `src/controller/egress.js`：`egressViaHttpProxy` 对 `https` scheme 使用 `tls.connect`（代理跳允许自签证书）再 CONNECT；新增 `socks4Connect`（socks4 本地解析 IP / socks4a `0.0.0.x`+域名），`egressViaProxy` 支持全部 6 种协议并补 socket `close` 快速失败。`src/controller/proxy-relay.js` 上游 CONNECT 同样支持 6 种协议及 https 上游 TLS。
+- `src/controller/main.js`：新增 IPC `proxypool:saveManual`（同步单次 read→upsert→write，无 `await` 交错）；`testProxyUsable`/`testSingleProxy` 支持全协议；`profiles:applyManualProxy` 与 `preparePlainProxy` 对认证或 `https/socks5h/socks4/socks4a` 自动走本地 relay，协议不再静默改写为 http，`proxyKeyOf` 纳入 scheme；`testProxyBatch`、`proxypool:tagRegions`、启动地区补全在写盘前重读最新池仅合并对应字段。`preload.js` 白名单同步新增。
+- UI：`index.html` 新增 `#manual-proxy-modal`（body 末尾、`z-index:2000` 高于设置弹窗 1000），支持粘贴识别、6 协议说明、测试连接失败原因与协议提示；`#btn-pool-add` 改为仅打开弹窗不再写空 host 脏数据；保存后自动清空搜索/筛选、回第 1 页并高亮条目；`.pool-modal-edit` 弹窗编辑与 `.pe-save` 行内编辑均支持 6 协议；`#manual-scheme` 与 `#new-profile-manual-scheme` 同步 6 协议。
+
+### 2. 独立常驻任务栏图标守护（脱离应用本体仍生效）
+- 新增 `src/shared/env-icon-guard-cs.js`（纯 ASCII C#，Add-Type `WindowsApplication` 编译 PE Subsystem=2 WinExe）`mirage-env-icon-guard.exe`：命名互斥体单实例、`.stop` 信号优雅退出，450ms 巡检；WMI 匹配精确 `--user-data-dir` token + `root`/`profile` 目录集合；只处理可见 `Chrome_WidgetWin_1`+`WS_THICKFRAME` 主窗口，PropertyStore 先写 `RelaunchIconResource(pid=3)` 再写 `AppUserModel_ID(pid=5)`，窗口图标句柄缓存与 `WM_SETICON`/`WM_GETICON` 全部走 `SendMessageTimeout(SMTO_ABORTIFHUNG, 500ms)`。支持 `--ensure-shortcut`（写入图标、参数与 AUMID 并回读校验）、`--install-autorun`/`--remove-autorun`（HKCU Run `MirageEnvIconGuard`）与 `--stop`。
+- `src/controller/chrome-icon.js`：新增 `ensureEnvIconGuard`（按源码 SHA-256 缓存编译）、`syncPersistentEnvIcons`（`persistentDirs` 与运行期 `targets` 合并写 state，支持 `replacePersistent` 全量同步、`autorun`、`createShortcuts`、非回环 `proxyServer` 参数）、`stopAppWatcher` 与 `stopStandaloneGuard`；PS watcher 同样升级 `SendMessageTimeout` 并校验 pid=3。`closeAll()` 只停应用内 PS watcher 并保留独立 guard，应用退出后继续守护。
+- `src/controller/chrome-launcher.js`：新增 `syncProfileIconTargets`，`buildProxyArg` 全部 scheme 经 `chromeProxyScheme()` 映射。`main.js` 在启动后台（延迟 1200ms）、新建非临时环境、删除环境（防抖 300ms 调度）与自定义 Chrome 路径变更后调用 `syncAllEnvIconTargets()`；`MIRAGE_DATA_DIR` 隔离测试默认关闭 HKCU 自启写入。目录内快捷方式名为 `环境浏览器.lnk`。
+- `resources/installer.nsh`：`customUnInstall` 无条件删除 HKCU `MirageEnvIconGuard` 自启值并按精确镜像名结束 `mirage-env-icon-guard.exe`（保留个人数据分支同样执行）。
+
+### 3. 测试与验证
+- 新增单元测试 `tests/unit/manual-proxy.test.js`、`tests/unit/env-icon-guard.test.js`，`npm test` 合计 **145/145 通过**。
+- 新增本地 mock 集成测试 `tests/integration/test-manual-proxy-protocols.js`（`npm run test:proxy-protocols`）：6 协议出口取证、认证、远程 DNS、中继 CONNECT 与绝对 URI 透传、选错协议毫秒级快速失败共 **48/48 通过**。
+- 新增真实 Electron UI 点击流 E2E `tests/integration/test-manual-proxy-ui-e2e.js`（`npm run test:manual-proxy-ui-e2e`）**11/11 通过**：弹窗层级与零脏数据、6 协议下拉、粘贴回填、非法端口拦截、保存复位筛选并渲染、DPAPI `enc:v1:` 落盘、编辑预填、失败测试提示与按钮恢复、原地更新。
+- 新增 `tests/integration/test-env-icon-guard-e2e.js`（`npm run test:icon-guard-e2e`）：控制器进程退出且无 PS watcher 后，独立新进程直接启动 Chrome、模拟改写 AUMID/图标自动恢复、经 `explorer.exe` 运行目录内 `.lnk` 重开浏览器，窗口 AUMID/图标像素匹配与任务栏 `appCount=1, nativeCount=0` 全部通过，测试 Chrome 与 guard 残留均为 0。
+- 回归：`test:chrome-e2e` 17/17、`test:identity-e2e` 13/13、`test:ipc-e2e` 14/14、`test:update-e2e` 5/5 通过（修复后者模拟旧进程 2.2s 寿命短于冷启动导致的偶发句柄已退出竞态，改为 5s 并补充断言细分诊断）。
+
 ## v2.8.1（2026-12-25 根治应用内更新重启反复弹命令窗口：WinExe 无控制台更新执行器）
 
 > 用户向版本说明见 [RELEASE_NOTES_2.8.1.md](RELEASE_NOTES_2.8.1.md)。

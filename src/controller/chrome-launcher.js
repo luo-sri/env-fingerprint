@@ -13,6 +13,7 @@ const net = require('net');
 const http = require('http');
 const { ChromeIconManager } = require('./chrome-icon');
 const { ensureChromeProfileDefaults } = require('./chrome-profile-prefs');
+const { chromeProxyScheme } = require('../shared/proxy-schemes');
 
 // ---- Chrome 路径定位（只找 Google Chrome，避免误用 Edge 冒充 Chrome）----
 function findChrome() {
@@ -249,6 +250,31 @@ class ChromeLauncher {
   }
 
   /**
+   * 同步持久环境目录图标守护：写入独立 WinExe 常驻 guard 配置/拉起 guard、持久目标集合与目录内快捷方式。
+   * 持久目标不会因 Chrome 单次退出或 closeAll 停止 PS watcher 而失效（独立 guard 应用退出后继续运行）。
+   * @param {string[]} profileDirs 环境 user-data-dir 绝对路径列表
+   * @param {object} [opts] { chromePath, root, autorun, proxyServer, createShortcuts, shortcutName }
+   */
+  syncProfileIconTargets(profileDirs, opts) {
+    try {
+      const o = opts || {};
+      const dirs = (profileDirs || []).filter(Boolean).map(d => path.resolve(String(d)));
+      return this.iconManager.syncPersistentEnvIcons(dirs, {
+        chromePath: o.chromePath || this.chromePath,
+        root: o.root || path.join(this.dataDir, 'chrome-profiles'),
+        autorun: o.autorun,
+        proxyServer: o.proxyServer || '',
+        createShortcuts: o.createShortcuts,
+        shortcutName: o.shortcutName,
+        replacePersistent: o.replacePersistent
+      });
+    } catch (e) {
+      this.logger.warn('同步持久环境图标守护失败（不影响主流程）', { err: String(e && e.message || e) });
+      return null;
+    }
+  }
+
+  /**
    * 启动一个原生 Chrome 实例（对应一个环境）
    * @param {object} profile 身份配置（含 id, fingerprint, proxy）
    * @param {object} options { ephemeral, incognito, url, initialBlank, initialBlankUrl, iconPath }
@@ -473,11 +499,11 @@ class ChromeLauncher {
     return true;
   }
 
-  /** 关闭所有 Chrome 实例并停止图标 watcher（批量先发 WM_CLOSE，只等一次优雅退出窗口期） */
+  /** 关闭所有 Chrome 实例并停止 app 图标 PS watcher（常驻独立 WinExe guard 保留继续守护） */
   closeAll() {
     const entries = [...this.instances.entries()];
     if (!entries.length) {
-      try { this.iconManager.stop(); } catch (e) {}
+      try { this.iconManager.stopAppWatcher(); } catch (e) {}
       return;
     }
     const allPids = [];
@@ -501,7 +527,7 @@ class ChromeLauncher {
         if (t.unref) t.unref();
       }
     }
-    try { this.iconManager.stop(); } catch (e) {}
+    try { this.iconManager.stopAppWatcher(); } catch (e) {}
   }
 
   get(profileId) {
@@ -525,18 +551,18 @@ function buildProxyArg(profile) {
     if (channel.localPort) return `--proxy-server=http://127.0.0.1:${channel.localPort}`;
     if (channel.upstream && channel.upstream.host) {
       const up = channel.upstream;
-      return `--proxy-server=${up.scheme || 'http'}://${up.host}:${up.port}`;
+      return `--proxy-server=${chromeProxyScheme(up.scheme || 'http')}://${up.host}:${up.port}`;
     }
     if (channel.host && channel.port) {
-      return `--proxy-server=${channel.scheme || 'http'}://${channel.host}:${channel.port}`;
+      return `--proxy-server=${chromeProxyScheme(channel.scheme || 'http')}://${channel.host}:${channel.port}`;
     }
   }
   if (px.fixed && px.fixed.host) {
-    return `--proxy-server=${px.fixed.scheme || 'http'}://${px.fixed.host}:${px.fixed.port}`;
+    return `--proxy-server=${chromeProxyScheme(px.fixed.scheme || 'http')}://${px.fixed.host}:${px.fixed.port}`;
   }
   if (px.mode === 'pool' && px.pool && px.pool.length > 0) {
     const cur = px.pool[px.poolIndex || 0];
-    if (cur && cur.host) return `--proxy-server=${cur.scheme || 'http'}://${cur.host}:${cur.port}`;
+    if (cur && cur.host) return `--proxy-server=${chromeProxyScheme(cur.scheme || 'http')}://${cur.host}:${cur.port}`;
   }
   return '';
 }

@@ -528,3 +528,15 @@ body[data-theme="auto"] #btn-theme .ic-monitor { display: block; }
   .setting-row .set-input { width: 100%; min-width: 0; }
   .chrome-label { width: 92px; }
 }
+
+/* ---- 手动代理添加/编辑弹窗（独立高 z-index，覆盖设置弹窗 1000） ---- */
+#manual-proxy-modal { z-index: 2000; }
+#manual-proxy-modal .modal-content { display: flex; flex-direction: column; }
+#manual-proxy-modal .mp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+#manual-proxy-modal .mp-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+#manual-proxy-modal .mp-field label { font-size: 12px; color: var(--text-dim); font-weight: 500; }
+#manual-proxy-modal .mp-hint { font-size: 11.5px; color: var(--text-dim); line-height: 1.6; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; }
+#manual-proxy-modal .mp-test-result { font-size: 12.5px; line-height: 1.7; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); white-space: pre-wrap; word-break: break-word; }
+@media (max-width: 680px) { #manual-proxy-modal .mp-grid { grid-template-columns: 1fr; } }
+.pool-edit-form .pe-scheme { width: 96px; }
+.pool-item.pool-item-highlight { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--bg-card); }

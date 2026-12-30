@@ -128,7 +128,7 @@ Write-Output (@($procs).Count)
     }
 
     const ver = await ipc('app:version');
-    ok('app-version-2.8.1', ver && ver.version === '2.8.1', ver && { version: ver.version });
+    ok('app-version-2.9.0', ver && ver.version === '2.9.0', ver && { version: ver.version });
 
     const chk = await ipc('chrome:check');
     ok('chrome-check-native', chk && chk.available === true && chk.builtin === false && /chrome\.exe$/i.test(chk.path || ''), chk);
@@ -205,9 +205,24 @@ Write-Output (@($procs).Count)
     try { if (electron.exitCode === null) execFileSync('taskkill.exe', ['/PID', String(electron.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) {}
     try { badProxy.close(); } catch (e) {}
     try { countChromeByUdd(dataDir); } catch (e) {}
+    try { stopTestGuard(dataDir); } catch (e) {}
     fs.writeFileSync(path.join(ROOT, '.tmp', 'main-ipc-e2e-report.json'), JSON.stringify({ results, dir: dataDir }, null, 2), 'utf8');
   }
 })().catch(e => { console.error('MAIN IPC E2E FAILED:', e); process.exit(1); });
+
+function stopTestGuard(dataDir) {
+  if (process.platform !== 'win32') return;
+  const ps1 = path.join(os.tmpdir(), 'mirage-stop-test-guard-ipc.ps1');
+  fs.writeFileSync(ps1, [
+    'param([string]$Root)',
+    "$rt = [System.IO.Path]::GetFullPath((Join-Path $Root 'runtime'))",
+    '$procs = Get-CimInstance Win32_Process -Filter "Name=\'mirage-env-icon-guard.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and ([System.IO.Path]::GetFullPath($_.ExecutablePath).StartsWith($rt + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) }',
+    'if (@($procs).Count -gt 0) { try { [System.IO.File]::WriteAllText((Join-Path $rt "env-icon-guard.config.stop"), [string][DateTime]::UtcNow.Ticks) } catch {} }',
+    'Start-Sleep -Milliseconds 900',
+    'foreach ($p in @($procs)) { if (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } }'
+  ].join('\r\n'), 'ascii');
+  try { execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Root', dataDir], { stdio: 'ignore', timeout: 15000, windowsHide: true }); } catch (e) {}
+}
 
 async function pConn0Shot(wsUrl, outPath) {
   const c = await CdpConn.open(wsUrl);

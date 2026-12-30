@@ -165,6 +165,10 @@ FunctionEnd
 
 ; 只有用户明确选择"删除全部个人数据"时才清理本应用自己的数据目录
 !macro customUnInstall
+  ; 卸载总是清理常驻图标守护的开机自启与后台进程（不受是否保留个人数据影响，避免卸载后残留后台孤儿进程）
+  SetShellVarContext current
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MirageEnvIconGuard"
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM mirage-env-icon-guard.exe /F'
   ${If} $MirageDeleteData == "1"
     SetShellVarContext current
     RMDir /r "$APPDATA\指纹环境浏览器"

@@ -19,6 +19,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 const { buildHiddenLauncherCSharp } = require('../shared/hidden-launch-cs');
+const { buildEnvIconGuardCSharp } = require('../shared/env-icon-guard-cs');
 const { computeEnvAumid } = require('./chrome-profile-prefs');
 
 const WM_GETICON = '0x7F';
@@ -41,7 +42,9 @@ function buildWatcherScript() {
     '    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
     '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
     '    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);',
-    '    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);',
+    '    [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);',
+    '    public static IntPtr GetIconSafe(IntPtr h, IntPtr type) { IntPtr r = IntPtr.Zero; try { SendMessageTimeout(h, 0x7F, type, IntPtr.Zero, 0x2, 500, out r); } catch {} return r; }',
+    '    public static void SetIconSafe(IntPtr h, IntPtr type, IntPtr icon) { try { IntPtr r; SendMessageTimeout(h, 0x80, type, icon, 0x2, 500, out r); } catch {} }',
     '    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);',
     '    [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);',
     '    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLong32(IntPtr h, int idx);',
@@ -68,11 +71,18 @@ function buildWatcherScript() {
     '        try { s.SetValue(ref k, ref pv); } finally { Marshal.FreeCoTaskMem(pv.ptr); }',
     '    }',
     '',
+    '    static string GetStr(IS s, uint prop) {',
+    '        PK k = new PK { f = FMT_AUM, p = prop }; IntPtr mem = Marshal.AllocCoTaskMem(24);',
+    '        try { for (int i = 0; i < 24; i++) Marshal.WriteByte(mem, i, 0); s.GetValue(ref k, mem); ushort vt = (ushort)Marshal.ReadInt16(mem, 0); IntPtr ptr = Marshal.ReadIntPtr(mem, 8); return vt == 31 && ptr != IntPtr.Zero ? Marshal.PtrToStringUni(ptr) : ""; }',
+    '        catch { return ""; } finally { Marshal.FreeCoTaskMem(mem); }',
+    '    }',
+    '',
     '    public static bool EnsureAumid(IntPtr h, string iconPath, string aumid) {',
     '        if (string.IsNullOrEmpty(aumid) || string.IsNullOrEmpty(iconPath)) return false;',
     '        IS s; if (SHGetPropertyStoreForWindow(h, ref IID_PS, out s) != 0 || s == null) return false;',
     '        string cur = GetAumid(h);',
-    '        if (string.Equals(cur, aumid, StringComparison.Ordinal)) return false;',
+    '        string relVal = iconPath + ",0";',
+    '        if (string.Equals(cur, aumid, StringComparison.Ordinal) && string.Equals(GetStr(s, 3), relVal, StringComparison.OrdinalIgnoreCase)) return false;',
     '        // RelaunchIconResource (pid=3) must be set before ID (pid=5) so taskbar group uses our icon',
     '        SetStr(s, 3, iconPath + ",0");',
     '        SetStr(s, 5, aumid);',
@@ -172,13 +182,13 @@ function buildWatcherScript() {
     '            foreach ($h in $wins) {',
     '                $aumidChanged = $false',
     '                if ($aumid) { $aumidChanged = [ChromeIconNative]::EnsureAumid($h, $iconPath, $aumid) }',
-    '                $curBig = [ChromeIconNative]::SendMessage($h, $WM_GETICON, [IntPtr]$ICON_BIG, [IntPtr]::Zero)',
-    '                $curSmall = [ChromeIconNative]::SendMessage($h, $WM_GETICON, [IntPtr]$ICON_SMALL, [IntPtr]::Zero)',
+    '                $curBig = [ChromeIconNative]::GetIconSafe($h, [IntPtr]$ICON_BIG)',
+    '                $curSmall = [ChromeIconNative]::GetIconSafe($h, [IntPtr]$ICON_SMALL)',
     '                if ($hBigCache -ne [IntPtr]::Zero -and ($aumidChanged -or $curBig -ne $hBigCache)) {',
-    '                    [void][ChromeIconNative]::SendMessage($h, $WM_SETICON, [IntPtr]$ICON_BIG, $hBigCache)',
+    '                    [ChromeIconNative]::SetIconSafe($h, [IntPtr]$ICON_BIG, $hBigCache)',
     '                }',
     '                if ($hSmallCache -ne [IntPtr]::Zero -and ($aumidChanged -or $curSmall -ne $hSmallCache)) {',
-    '                    [void][ChromeIconNative]::SendMessage($h, $WM_SETICON, [IntPtr]$ICON_SMALL, $hSmallCache)',
+    '                    [ChromeIconNative]::SetIconSafe($h, [IntPtr]$ICON_SMALL, $hSmallCache)',
     '                }',
     '                if ($aumidChanged) { [void][ChromeIconNative]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0004 -bor 0x0010 -bor 0x0020) }',
     '            }',
@@ -290,7 +300,15 @@ class ChromeIconManager {
     this.helperExePath = path.join(this.runtimeDir, 'chrome-hidden-launcher.exe');
     this.compileScriptPath = path.join(this.runtimeDir, 'compile-hidden-launcher.ps1');
     this.helperStampPath = path.join(this.runtimeDir, 'chrome-hidden-launcher.sha256');
-    this.targets = new Map(); // userDataDir -> iconPath
+    this.targets = new Map(); // 运行期临时 userDataDir -> iconPath
+    // 持久环境目录集合：不随单次 Chrome 退出而移除，removeTarget/stopAppWatcher 均保留
+    this.persistentDirs = new Set();
+    this.chromePath = o.chromePath || '';
+    this.guardConfigPath = path.join(this.runtimeDir, 'env-icon-guard.config');
+    this.guardExePath = path.join(this.runtimeDir, 'mirage-env-icon-guard.exe');
+    this.guardCsPath = path.join(this.runtimeDir, 'env-icon-guard.cs');
+    this.guardCompileScriptPath = path.join(this.runtimeDir, 'compile-env-icon-guard.ps1');
+    this.guardStampPath = path.join(this.runtimeDir, 'env-icon-guard.sha256');
     this.watcher = null;
     this.heartbeatTimer = null;
     this.stopped = false;
@@ -326,10 +344,24 @@ class ChromeIconManager {
     return this.sourceIconPath;
   }
 
+  _normDir(dir) {
+    return path.resolve(String(dir || '')).replace(/[\\/]+$/, '');
+  }
+
+  _mergedTargets() {
+    const merged = new Map();
+    for (const d of this.persistentDirs) {
+      const key = this._normDir(d);
+      if (key) merged.set(key, this.targets.get(key) || this.targets.get(d) || this.iconPath);
+    }
+    for (const [d, icon] of this.targets.entries()) merged.set(d, icon);
+    return merged;
+  }
+
   _writeState() {
-    const targets = [...this.targets.keys()].map((userDataDir) => ({
+    const targets = [...this._mergedTargets().entries()].map(([userDataDir, icon]) => ({
       userDataDir,
-      iconPath: this.targets.get(userDataDir),
+      iconPath: icon || this.iconPath,
       aumid: computeEnvAumid(userDataDir)
     }));
     fs.mkdirSync(this.runtimeDir, { recursive: true });
@@ -355,10 +387,12 @@ class ChromeIconManager {
   }
 
   removeTarget(userDataDir) {
-    if (!this.targets.has(userDataDir)) return;
+    const key = this._normDir(userDataDir);
+    if (!this.targets.has(userDataDir) && !this.targets.has(key)) return;
     this.targets.delete(userDataDir);
-    if (this.targets.size === 0) {
-      this.stop();
+    this.targets.delete(key);
+    if (this._mergedTargets().size === 0) {
+      this.stopAppWatcher();
     } else {
       try { this._writeState(); } catch (e) {}
     }
@@ -368,7 +402,7 @@ class ChromeIconManager {
     if (this.heartbeatTimer) return;
     this.heartbeatTimer = setInterval(() => {
       try {
-        if (this.targets.size === 0) return;
+        if (this._mergedTargets().size === 0) return;
         // 若 watcher 已退出但仍有目标，自动拉起
         this._ensureWatcher();
         this._writeState();
@@ -394,8 +428,13 @@ class ChromeIconManager {
     }
   }
 
-  /** 停止 watcher 并清理状态文件 */
-  stop() {
+  /**
+   * 停止本 app 的 PowerShell watcher 并清理其状态文件。
+   * 从不停止独立 WinExe 图标守护进程（它由 .stop 信号文件独立控制，应用退出后继续守护）。
+   * 默认同时清空 persistentDirs 以兼容原 stop() 语义；传 { keepPersistent: true } 时保留持久目录集合。
+   */
+  stop(opts) {
+    const keepPersistent = !!(opts && opts.keepPersistent);
     this.stopped = true;
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
     const w = this.watcher;
@@ -415,6 +454,236 @@ class ChromeIconManager {
       }
     } catch (e) {}
     this.targets.clear();
+    if (!keepPersistent) this.persistentDirs.clear();
+  }
+
+  /** 应用退出 / closeAll 时调用：只停 app PS watcher，保留持久集合与常驻独立 guard */
+  stopAppWatcher() {
+    this.stop({ keepPersistent: true });
+  }
+
+  /**
+   * 编译独立 WinExe 图标守护进程 mirage-env-icon-guard.exe（GUI 子系统 Subsystem=2，按源码 SHA256 缓存）。
+   * 若旧 exe 正被运行中的同路径 guard 占用，仅按精确 ExecutablePath 结束该旧 guard 后原子替换。
+   */
+  ensureEnvIconGuard() {
+    this.ensureRuntimeFiles();
+    const csSrc = buildEnvIconGuardCSharp();
+    if (!/^[\x00-\x7F]*$/.test(csSrc)) throw new Error('env-icon-guard C# 源码必须纯 ASCII');
+    const hash = crypto.createHash('sha256').update(csSrc, 'ascii').digest('hex');
+    try {
+      let oldCs = null;
+      try { oldCs = fs.readFileSync(this.guardCsPath, 'ascii'); } catch (e) {}
+      if (oldCs !== csSrc) fs.writeFileSync(this.guardCsPath, csSrc, 'ascii');
+      let stamp = '';
+      try { stamp = fs.readFileSync(this.guardStampPath, 'utf8').trim(); } catch (e) {}
+      if (stamp === hash && fs.existsSync(this.guardExePath) && fs.statSync(this.guardExePath).size > 0) {
+        return this.guardExePath;
+      }
+    } catch (e) {
+      fs.writeFileSync(this.guardCsPath, csSrc, 'ascii');
+    }
+
+    const ps = [
+      'param([string]$CsPath, [string]$OutExe)',
+      "$ErrorActionPreference = 'Stop'",
+      "$dir = Split-Path $OutExe",
+      "$tmpExe = Join-Path $dir ('mirage-env-icon-guard-build-' + $PID + '.exe')",
+      'if (Test-Path -LiteralPath $tmpExe) { Remove-Item -LiteralPath $tmpExe -Force }',
+      'Add-Type -Path $CsPath -OutputAssembly $tmpExe -OutputType WindowsApplication -ReferencedAssemblies System, System.Core, System.Management, mscorlib',
+      '$moved = $false',
+      'for ($i = 0; $i -lt 12 -and -not $moved; $i++) {',
+      '  try { Move-Item -LiteralPath $tmpExe -Destination $OutExe -Force -ErrorAction Stop; $moved = $true } catch {',
+      '    Start-Sleep -Milliseconds 250',
+      '    try {',
+      '      Get-CimInstance Win32_Process -Filter "Name=\'mirage-env-icon-guard.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and ([string]::Equals([string]$_.ExecutablePath, $OutExe, [System.StringComparison]::OrdinalIgnoreCase)) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+      '    } catch { }',
+      '  }',
+      '}',
+      'if (-not $moved) { if (Test-Path -LiteralPath $tmpExe) { Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue }; throw "Move guard exe failed" }'
+    ].join('\r\n');
+    fs.writeFileSync(this.guardCompileScriptPath, ps, 'ascii');
+
+    const r = spawnSync('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+      '-File', this.guardCompileScriptPath, '-CsPath', this.guardCsPath, '-OutExe', this.guardExePath
+    ], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+
+    if (!fs.existsSync(this.guardExePath) || fs.statSync(this.guardExePath).size === 0) {
+      throw new Error('独立图标守护进程编译失败: ' + String(r.stderr || r.stdout || (r.error && r.error.message) || 'unknown').slice(0, 400));
+    }
+    try { fs.writeFileSync(this.guardStampPath, hash, 'ascii'); } catch (e) {}
+    return this.guardExePath;
+  }
+
+  _writeGuardConfig(rootDir) {
+    const lines = ['icon\t' + this.iconPath];
+    const roots = [];
+    if (rootDir) roots.push(this._normDir(rootDir));
+    if (Array.isArray(this._extraGuardRoots)) {
+      for (const r of this._extraGuardRoots) { if (r && !roots.includes(this._normDir(r))) roots.push(this._normDir(r)); }
+    }
+    for (const r of roots) lines.push('root\t' + r);
+    for (const d of [...this.persistentDirs].sort()) lines.push('profile\t' + this._normDir(d));
+    const text = lines.join('\r\n') + '\r\n';
+    fs.mkdirSync(this.runtimeDir, { recursive: true });
+    const tmp = this.guardConfigPath + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, text, 'utf8');
+    try { fs.renameSync(tmp, this.guardConfigPath); } catch (e) {
+      try { fs.copyFileSync(tmp, this.guardConfigPath); fs.unlinkSync(tmp); } catch (e2) {}
+    }
+  }
+
+  _isDirectUpstreamProxy(proxyServer) {
+    if (!proxyServer || typeof proxyServer !== 'string') return '';
+    const s = proxyServer.trim();
+    if (!s || /[\s"]/.test(s)) return '';
+    // 拒绝本机回环地址，避免把指向已退出 app 本地 relay/core 端口的死代理写进用户快捷方式
+    if (/127\.0\.0\.1|localhost|\[?::1\]?/i.test(s)) return '';
+    return s;
+  }
+
+  /**
+   * 同步持久环境目录图标守护（与 app 运行期 targets 合并，同时驱动独立 WinExe 常驻 guard + 自启 + 环境目录快捷方式）。
+   * @param {string[]} userDataDirs 环境 user-data-dir 列表
+   * @param {object} opts { chromePath, root, roots, autorun=true, shortcutName='环境浏览器.lnk', proxyServer, createShortcuts=true }
+   */
+  syncPersistentEnvIcons(userDataDirs, opts) {
+    const o = opts || {};
+    if (o.root || Array.isArray(o.roots)) {
+      if (o.root) this.guardRootOverride = this._normDir(o.root);
+      if (Array.isArray(o.roots)) this._extraGuardRoots = o.roots.filter(Boolean).map(r => this._normDir(r));
+    }
+    if (o.chromePath) this.chromePath = o.chromePath;
+    if (o.replacePersistent === true) this.persistentDirs.clear();
+    const normDirs = [];
+    for (const d of (userDataDirs || [])) {
+      if (!d) continue;
+      const nd = this._normDir(d);
+      if (!nd) continue;
+      this.persistentDirs.add(nd);
+      if (!normDirs.includes(nd)) normDirs.push(nd);
+    }
+    if (process.platform !== 'win32') return { supported: false, persistentDirs: [...this.persistentDirs] };
+
+    const icon = this.ensureRuntimeFiles();
+    const guardExe = this.ensureEnvIconGuard();
+    const rootDir = o.root ? this._normDir(o.root) : (this.guardRootOverride || path.join(this.dataDir, 'chrome-profiles'));
+    this._writeGuardConfig(rootDir);
+
+    if (this.persistentDirs.size > 0) {
+      try {
+        const child = spawn(guardExe, [this.guardConfigPath], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.on('error', (e) => { this._log('warn', '独立图标守护进程启动失败', { err: String(e) }); });
+        child.unref();
+      } catch (e) {
+        this._log('warn', '独立图标守护进程 spawn 异常', { err: String(e) });
+      }
+    }
+
+    if (o.autorun !== false) {
+      try {
+        execFileSync(guardExe, ['--install-autorun', guardExe, this.guardConfigPath], { windowsHide: true, timeout: 15000, stdio: 'ignore' });
+      } catch (e) {
+        this._log('warn', '写入 HKCU 开机自启失败（不影响当前图标守护）', { err: String(e) });
+      }
+    }
+
+    // 若 app 内 PS watcher 正在运行或有运行期目标，合并持久目录进 watcher state，保证应用运行期间也有双重覆盖
+    if (this.targets.size > 0 || this.watcher) {
+      try { this._writeState(); } catch (e) {}
+      if (this._mergedTargets().size > 0) { this._ensureWatcher(); this._ensureHeartbeat(); }
+    }
+
+    const shortcuts = [];
+    const shortcutErrors = [];
+    const targetExe = o.chromePath || this.chromePath || '';
+    const proxyPart = this._isDirectUpstreamProxy(o.proxyServer) ? ' --proxy-server=' + this._isDirectUpstreamProxy(o.proxyServer) : '';
+    if (o.createShortcuts !== false && targetExe && fs.existsSync(targetExe)) {
+      const shortcutName = o.shortcutName || '环境浏览器.lnk';
+      for (const dir of normDirs) {
+        try {
+          fs.mkdirSync(dir, { recursive: true });
+          const lnkPath = path.join(dir, shortcutName);
+          const argStr = `--user-data-dir="${dir}" --profile-directory=Default${proxyPart}`;
+          const aumid = computeEnvAumid(dir);
+          try {
+            execFileSync(guardExe, ['--ensure-shortcut', lnkPath, targetExe, argStr, icon, aumid], {
+              windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe']
+            });
+          } catch (e) {
+            let detail = String(e && e.message || e);
+            try { detail += ' ' + fs.readFileSync(lnkPath + '.guard-error.txt', 'utf8'); } catch (_) {}
+            throw new Error(detail);
+          }
+          if (!fs.existsSync(lnkPath)) throw new Error('快捷方式文件未生成');
+          shortcuts.push({ userDataDir: dir, lnkPath, aumid });
+        } catch (e) {
+          const errMsg = String(e && e.message || e);
+          shortcutErrors.push({ userDataDir: dir, error: errMsg });
+          this._log('warn', '创建环境目录快捷方式失败', { dir, err: errMsg });
+        }
+      }
+    }
+
+    return {
+      supported: true,
+      configPath: this.guardConfigPath,
+      guardExePath: guardExe,
+      iconPath: icon,
+      persistentDirs: [...this.persistentDirs],
+      shortcuts,
+      shortcutErrors
+    };
+  }
+
+  _findGuardPids() {
+    if (process.platform !== 'win32') return [];
+    const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+    const script = [
+      `$exe = ${q(this.guardExePath)}`,
+      `$cfg = ${q(path.resolve(this.guardConfigPath))}`,
+      "$list = @(Get-CimInstance Win32_Process -Filter \"Name='mirage-env-icon-guard.exe'\" -ErrorAction SilentlyContinue | Where-Object {",
+      '  ($_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath, $exe, [System.StringComparison]::OrdinalIgnoreCase)) -or',
+      '  ($_.CommandLine -and $_.CommandLine.IndexOf($cfg, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)',
+      '})',
+      '@($list | ForEach-Object { $_.ProcessId }) -join \' \''
+    ].join('\n');
+    try {
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8', windowsHide: true, timeout: 10000
+      });
+      return String(out || '').split(/\s+/).map(s => parseInt(s, 10)).filter(n => n > 0);
+    } catch (e) { return []; }
+  }
+
+  /**
+   * 显式停止独立 WinExe 图标守护进程（用于卸载、升级或测试清理）。
+   * 只按精确 configPath / exe 路径匹配并处理本实例 PID，绝不按进程名批量 taskkill。
+   */
+  stopStandaloneGuard(opts) {
+    const o = opts || {};
+    if (process.platform !== 'win32') return { stopped: true, pids: [] };
+    try { fs.writeFileSync(this.guardConfigPath + '.stop', String(Date.now()), 'utf8'); } catch (e) {}
+    let pids = this._findGuardPids();
+    const deadline = Date.now() + 3500;
+    while (pids.length > 0 && Date.now() < deadline) {
+      this._sleepSync(200);
+      pids = this._findGuardPids();
+    }
+    for (const pid of pids) {
+      try { execFileSync('taskkill.exe', ['/PID', String(pid), '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); } catch (e) {}
+    }
+    this._sleepSync(200);
+    const remaining = this._findGuardPids();
+    if (o.removeAutorun === true) {
+      try { execFileSync(this.guardExePath, ['--remove-autorun'], { windowsHide: true, timeout: 10000, stdio: 'ignore' }); } catch (e) {}
+    }
+    if (o.removeConfig) {
+      try { fs.unlinkSync(this.guardConfigPath); } catch (e) {}
+      try { fs.unlinkSync(this.guardConfigPath + '.stop'); } catch (e) {}
+    }
+    return { stopped: remaining.length === 0, stoppedPids: pids, remainingPids: remaining };
   }
 
   /**
@@ -532,4 +801,4 @@ class ChromeIconManager {
   }
 }
 
-module.exports = { ChromeIconManager, buildWatcherScript, buildFocusScript };
+module.exports = { ChromeIconManager, buildWatcherScript, buildFocusScript, buildEnvIconGuardCSharp };

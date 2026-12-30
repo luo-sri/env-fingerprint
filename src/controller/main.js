@@ -18,6 +18,8 @@ const { ProxyCore, MIHOMO_URL } = require('./proxy-core');
 const { ProxyChannelManager } = require('./proxy-channel');
 const { LocalProxyRelay } = require('./proxy-relay');
 const { egressViaProxy, directEgressIp, localPublicIp } = require('./egress');
+const { normalizeProxyScheme, normalizeManualProxyInput, chromeProxyScheme } = require('../shared/proxy-schemes');
+const { upsertManualProxy } = require('./manual-proxy');
 const updater = require('./updater');
 const faviconCache = require('./favicon-cache');
 
@@ -276,16 +278,17 @@ async function preparePlainProxy(profile, mode, opts) {
   }
 
   const autoAllowed = mode === 'ai' || (mode === 'pool' && !profile.proxy.pinned);
+  const proxyKeyOf = (c) => (normalizeProxyScheme(c.scheme || 'http') || 'http') + '://' + String(c.host || '').toLowerCase() + ':' + c.port + '|' + (c.username || '');
   const dedupe = (arr) => {
     const seen = new Set();
     return arr.filter(c => {
-      const k = c.host + ':' + c.port;
+      const k = proxyKeyOf(c);
       if (seen.has(k)) return false; seen.add(k); return true;
     });
   };
   const primaryUniq = dedupe(primary);
   const fallbackUniq = dedupe(pool.slice().sort(() => Math.random() - 0.5))
-    .filter(c => !primaryUniq.some(p => p.host === c.host && p.port === c.port));
+    .filter(c => !primaryUniq.some(p => proxyKeyOf(p) === proxyKeyOf(c)));
 
   if (!primaryUniq.length && !fallbackUniq.length) {
     return { ok: false, error: '没有可用的代理：代理池为空，请先在「IP 代理池」导入订阅或同步代理' };
@@ -304,7 +307,9 @@ async function preparePlainProxy(profile, mode, opts) {
     // 需要认证 → 启动本地中继（Chrome 无法在 --proxy-server 里带账号密码）
     let localPort = 0;
     let kind = 'upstream';
-    if (c.username) {
+    const candScheme = normalizeProxyScheme(c.scheme || 'http') || 'http';
+    const needCandRelay = !!c.username || candScheme === 'https' || candScheme === 'socks5h' || candScheme === 'socks4' || candScheme === 'socks4a';
+    if (needCandRelay) {
       try {
         const rp = profile.proxy.channel && profile.proxy.channel.localPort ? profile.proxy.channel.localPort : 0;
         const rr = await relay.ensure(profile.id, c, rp);
@@ -693,7 +698,7 @@ function testProxyUsable(proxy) {
     const https = require('https');
     const net = require('net');
     const dns = require('dns');
-    const scheme = (proxy.scheme || 'http').toLowerCase();
+    const scheme = normalizeProxyScheme(proxy.scheme || 'http') || 'http';
     const host = proxy.host;
     const port = parseInt(proxy.port) || 0;
     const TIMEOUT = 8000;
@@ -804,18 +809,23 @@ function testProxyUsable(proxy) {
       });
     }
 
-    if (scheme === 'socks5') { testSocks5(); return; }
-    if (scheme === 'socks4') { testSocks4(); return; }
+    if (scheme === 'socks5' || scheme === 'socks5h') { testSocks5(); return; }
+    if (scheme === 'socks4' || scheme === 'socks4a') { testSocks4(); return; }
 
-    // HTTP/HTTPS 代理：CONNECT 隧道握手
-    const connectReq = http.request({
+    // HTTP/HTTPS 代理：CONNECT 隧道握手（https 代理先与代理服务器建立 TLS，再发 CONNECT）
+    const connHeaders = { 'Host': NET_TEST_HOST + ':' + NET_TEST_PORT, 'Proxy-Connection': 'Keep-Alive' };
+    if (proxy.username) {
+      connHeaders['Proxy-Authorization'] = 'Basic ' + Buffer.from(String(proxy.username) + ':' + String(proxy.password || '')).toString('base64');
+    }
+    const connectReq = (scheme === 'https' ? https : http).request({
       hostname: host,
       port: port,
       method: 'CONNECT',
       path: NET_TEST_HOST + ':' + NET_TEST_PORT,
-      headers: { 'Host': NET_TEST_HOST + ':' + NET_TEST_PORT, 'Proxy-Connection': 'Keep-Alive' },
+      headers: connHeaders,
       timeout: TIMEOUT,
-      agent: false
+      agent: false,
+      ...(scheme === 'https' ? { rejectUnauthorized: false } : {})
     });
 
     connectReq.on('connect', (res, socket) => {
@@ -912,10 +922,43 @@ async function initComponents() {
 }
 
 /**
+ * 同步全部非临时环境的持久图标目标、独立 WinExe 常驻图标守护与目录内快捷方式。
+ * 独立 guard 注册 HKCU 开机自启，应用退出后仍守护用户直接通过环境目录打开浏览器时的任务栏图标。
+ */
+function syncAllEnvIconTargets() {
+  if (!launcher || !profiles) return false;
+  try {
+    const dirs = profiles.list()
+      .filter(p => p && !p.ephemeral && p.id)
+      .map(p => path.join(getDataDir(), 'chrome-profiles', p.id));
+    // 隔离测试数据目录（MIRAGE_DATA_DIR）默认不写真实 HKCU 开机自启，避免测试覆盖正式守护配置
+    const allowAutorun = !process.env.MIRAGE_DATA_DIR || process.env.MIRAGE_ICON_AUTORUN === '1';
+    launcher.syncProfileIconTargets(dirs, { createShortcuts: true, autorun: allowAutorun, replacePersistent: true });
+    return true;
+  } catch (e) {
+    try { logger.warn('同步持久图标守护失败（不影响主流程）', { err: String(e && e.message || e) }); } catch (_) {}
+    return false;
+  }
+}
+
+let envIconSyncTimer = null;
+function scheduleEnvIconTargetsSync(delayMs) {
+  if (envIconSyncTimer) clearTimeout(envIconSyncTimer);
+  envIconSyncTimer = setTimeout(() => {
+    envIconSyncTimer = null;
+    try { syncAllEnvIconTargets(); } catch (e) {}
+  }, typeof delayMs === 'number' ? delayMs : 300);
+  if (envIconSyncTimer.unref) envIconSyncTimer.unref();
+}
+
+/**
  * 后台初始化（v2.5.0）：内核恢复、地区补全、定时任务全部放到窗口显示之后执行。
  * 旧实现 app.whenReady 里 await 完这些才 createWindow → 启动白屏等 2-5 秒。
  */
 async function initBackground() {
+  // 异步同步持久任务栏图标守护（含独立 WinExe 守护、开机自启与环境目录快捷方式），避开窗口首帧
+  scheduleEnvIconTargetsSync(1200);
+
   // v2.3.2（需求1）：启动时补全缺失地区的代理（异步，不阻塞启动）
   try {
     const poolData = settingsStore.read('proxypool', { proxies: [] });
@@ -923,7 +966,22 @@ async function initBackground() {
     if (missing.length > 0) {
       logger.info('启动时补全代理地区信息', { missing: missing.length });
       tagProxyRegions(poolData.proxies, { onlyMissing: true })
-        .then(r => { if (r.tagged > 0) { settingsStore.write('proxypool', poolData); logger.info('代理地区补全完成', { tagged: r.tagged }); } })
+        .then(r => {
+          if (r.tagged <= 0) return;
+          const fresh = settingsStore.read('proxypool', { proxies: [] });
+          const freshList = Array.isArray(fresh.proxies) ? fresh.proxies : [];
+          const byConn = new Map();
+          for (const p of (poolData.proxies || [])) {
+            if (p && p.region) byConn.set((p.scheme || 'http') + '|' + String(p.host || '').toLowerCase() + ':' + p.port, { region: p.region, city: p.city || '' });
+          }
+          for (const fp of freshList) {
+            if (!fp || fp.region) continue;
+            const hit = byConn.get((fp.scheme || 'http') + '|' + String(fp.host || '').toLowerCase() + ':' + fp.port);
+            if (hit) { fp.region = hit.region; if (hit.city && !fp.city) fp.city = hit.city; }
+          }
+          settingsStore.write('proxypool', Object.assign({}, fresh, { proxies: freshList }));
+          logger.info('代理地区补全完成', { tagged: r.tagged });
+        })
         .catch(e => logger.warn('代理地区补全失败', { err: String(e) }));
     }
   } catch (e) { logger.warn('代理地区补全初始化失败', { err: String(e) }); }
@@ -1406,12 +1464,18 @@ async function testSingleProxy(proxy) {
     return { ok: true, latency: eg.latency || null, egressIp: eg.ip, localIp, note: '出口 IP 已验证' };
   }
 
-  // 取证失败 → 用 CONNECT 测试补充更具体的错误原因（给用户可读的失败提示）
-  let result = await testProxyUsable({ host, port, scheme });
+  // 取证失败 → 用 CONNECT 测试补充更具体的错误原因（携带认证与完整协议；eg.error 更具体时优先展示）
+  const fallbackProxy = { host, port, scheme: normalizeProxyScheme(scheme) || 'http', username: proxy.username || '', password: proxy.password || '' };
+  let result = await testProxyUsable(fallbackProxy);
   if (!result.ok && (String(result.error || '').includes('ECONNRESET') || String(result.error || '').includes('超时') || String(result.error || '').includes('TLS'))) {
-    result = await testProxyUsable({ host, port, scheme });
+    result = await testProxyUsable(fallbackProxy);
   }
-  return { ok: false, error: result.error || eg.error || '无法转发 HTTPS 请求（代理不可用）' };
+  const egErr = String(eg.error || '');
+  const resErr = String(result.error || '');
+  const combined = egErr
+    ? (resErr && !egErr.includes(resErr) && resErr !== egErr ? egErr + '；' + resErr : egErr)
+    : (resErr || '无法转发 HTTPS 请求（代理不可用）');
+  return { ok: false, error: combined };
 }
 
 /**
@@ -1471,7 +1535,27 @@ async function testProxyBatch(opts) {
   };
   await Promise.all(Array.from({ length: CONC }, () => worker()));
 
-  settingsStore.write('proxypool', poolData);
+  // 并发安全：测试期间用户可能增删了代理，写盘前重读最新池，只回填测试字段，绝不把旧快照整体写回覆盖新增项
+  const testedByKey = new Map();
+  const keyOfP = (p) => (p && p.id) ? 'id:' + p.id : 'conn:' + (p.scheme || 'http') + '|' + String(p.host || '').toLowerCase() + ':' + p.port + '|' + (p.username || '');
+  for (const i of idxs) {
+    const p = list[i];
+    if (p) testedByKey.set(keyOfP(p), p);
+  }
+  const freshPool = settingsStore.read('proxypool', { proxies: [] });
+  const freshList = Array.isArray(freshPool.proxies) ? freshPool.proxies : [];
+  let mergedCount = 0;
+  for (const fp of freshList) {
+    const tp = testedByKey.get(keyOfP(fp));
+    if (!tp) continue;
+    fp._testResult = tp._testResult;
+    if (tp.egressIp) fp.egressIp = tp.egressIp;
+    if (tp.latency) fp.latency = tp.latency;
+    if (tp._failReason) fp._failReason = tp._failReason; else delete fp._failReason;
+    mergedCount++;
+  }
+  settingsStore.write('proxypool', Object.assign({}, freshPool, { proxies: freshList }));
+  logger.info('[代理池] 测试结果已按最新池合并', { matched: mergedCount });
   send('done');
   logger.info('[代理池] 批量测试完成', {
     total: idxs.length, ok: okCount, failed: idxs.length - okCount, concurrency: CONC
@@ -1492,6 +1576,7 @@ function setupIpc() {
       newProfile = profiles.create(opts || {});
       attempts++;
     } while (existing.has(newProfile.machineId) && attempts < 10);
+    if (newProfile && !newProfile.ephemeral) scheduleEnvIconTargetsSync(300);
     return profiles._public(newProfile);
   });
   ipcMain.handle('profiles:remove', async (e, id) => {
@@ -1502,6 +1587,7 @@ function setupIpc() {
     if (relay) { try { await relay.close(id); } catch (e2) {} }
     const ok = profiles.remove(id);
     if (ok && channels) { try { await channels.release(id); } catch (e2) {} }
+    if (ok) scheduleEnvIconTargetsSync(300);
     return ok;
   });
   ipcMain.handle('profiles:update', (e, id, patch) => profiles.update(id, patch));
@@ -1886,16 +1972,10 @@ function setupIpc() {
   ipcMain.handle('profiles:applyManualProxy', async (e, profileId, input) => {
     try {
       const p = input || {};
-      const host = String(p.host || '').trim();
-      const port = parseInt(p.port, 10) || 0;
-      const scheme = p.scheme === 'socks5' ? 'socks5' : (p.scheme === 'https' ? 'https' : 'http');
-      if (!host || !port) return { ok: false, error: '请填写完整的代理 IP 和端口' };
-
-      const candidate = {
-        name: '手动代理', host, port, scheme,
-        username: String(p.username || ''), password: String(p.password || ''),
-        source: 'manual', region: p.region || ''
-      };
+      const norm = normalizeManualProxyInput(p);
+      if (!norm.ok) return { ok: false, error: norm.error };
+      const candidate = Object.assign({}, norm.value, { name: norm.value.name || '手动代理' });
+      const { host, port, scheme } = candidate;
 
       // ① 必须用"出口 IP 取证"验证：能连上不算，出口 IP 变了才算代理生效
       const localIp = await getLocalPublicIp();
@@ -1907,16 +1987,17 @@ function setupIpc() {
         return { ok: false, error: '代理出口 IP 与本机真实 IP 相同（' + r.ip + '），说明流量没走代理（透明代理/无效代理），已拒绝，以免泄漏真实 IP。' };
       }
 
-      // ② 需要认证 → 起本地中继（Chrome --proxy-server 不能内嵌账号密码）
+      // ② 需要认证、或协议需要本地转换/远程 DNS/自签容错（https/socks5h/socks4/socks4a）→ 起本地中继
+      const needManualRelay = !!candidate.username || scheme === 'https' || scheme === 'socks5h' || scheme === 'socks4' || scheme === 'socks4a';
       let localPort = 0;
       let kind = 'upstream';
-      if (candidate.username) {
+      if (needManualRelay) {
         try {
           const rr = await relay.ensure('manual-' + (profileId || 'all'), candidate, 0);
           localPort = rr.port;
           kind = 'relay';
         } catch (e2) {
-          logger.warn('手动代理中继启动失败，改为直连上游（可能认证失败）', { err: String(e2) });
+          logger.warn('手动代理中继启动失败，改为直连上游（可能认证或协议失败）', { err: String(e2) });
         }
       }
 
@@ -1932,9 +2013,9 @@ function setupIpc() {
         prof.proxy.pool = [{ ...candidate, egressIp: r.ip }];
         prof.proxy.poolIndex = 0;
         prof.proxy.channel = {
-          kind, localPort, port,
+          kind, localPort, port, host, scheme,
           upstream: { scheme, host, port, username: candidate.username, password: candidate.password },
-          node: '手动代理 ' + host + ':' + port,
+          node: '手动代理 ' + scheme + '://' + host + ':' + port,
           region: candidate.region || '', egressIp: r.ip,
           updatedAt: new Date().toISOString()
         };
@@ -2647,6 +2728,7 @@ function setupIpc() {
       s.chromePath = p;
       store.write('settings', s);
       if (version) profiles.chromeVersion = version;
+      try { scheduleEnvIconTargetsSync(300); } catch (e) {}
       return { ok: true, path: p, version };
     } catch (err) {
       return { ok: false, error: String(err && err.message || err) };
@@ -2799,6 +2881,19 @@ function setupIpc() {
   ipcMain.handle('proxypool:set', (e, data) => {
     settingsStore.write('proxypool', data);
     return { ok: true };
+  });
+  // 手动代理原子新增/编辑：单次同步 read → upsert → write（中间无 await），并校验协议与字段
+  ipcMain.handle('proxypool:saveManual', (e, payload) => {
+    try {
+      const p = payload || {};
+      const poolData = settingsStore.read('proxypool', { proxies: [] });
+      const r = upsertManualProxy(poolData, p.proxy || p, { index: p.index, id: p.id || (p.proxy && p.proxy.id) });
+      if (!r.ok) return { ok: false, error: r.error || '输入不合法' };
+      settingsStore.write('proxypool', r.pool);
+      return { ok: true, proxy: r.proxy, index: r.index };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
   });
   // 代理池测试 — 协议感知验证（HTTP: CONNECT 隧道 / SOCKS5/SOCKS4: 握手），支持一次自动重试
   ipcMain.handle('proxypool:test', async (e, proxy) => testSingleProxy(proxy));
@@ -3365,7 +3460,21 @@ function setupIpc() {
     try {
       const poolData = settingsStore.read('proxypool', { proxies: [] });
       const r = await tagProxyRegions(poolData.proxies, { onlyMissing: true });
-      if (r.tagged > 0) settingsStore.write('proxypool', poolData);
+      if (r.tagged > 0) {
+        // 并发安全：只把已查到的 region/city 合并回最新池，避免覆盖测试期间新增的手动代理
+        const regionByKey = new Map();
+        for (const p of (poolData.proxies || [])) {
+          if (p && p.region) regionByKey.set('c:' + (p.scheme || 'http') + '|' + String(p.host || '').toLowerCase() + ':' + p.port, { region: p.region, city: p.city || '' });
+        }
+        const fresh = settingsStore.read('proxypool', { proxies: [] });
+        const freshList = Array.isArray(fresh.proxies) ? fresh.proxies : [];
+        for (const fp of freshList) {
+          if (fp && fp.region) continue;
+          const hit = regionByKey.get('c:' + (fp.scheme || 'http') + '|' + String(fp.host || '').toLowerCase() + ':' + fp.port);
+          if (hit) { fp.region = hit.region; if (hit.city && !fp.city) fp.city = hit.city; }
+        }
+        settingsStore.write('proxypool', Object.assign({}, fresh, { proxies: freshList }));
+      }
       // v2.4.5：把"为什么没标上"一起返回，UI 能直接告诉用户原因，而不是永远一句"失败"
       return {
         ok: true, tagged: r.tagged, total: r.total,

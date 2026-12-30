@@ -217,7 +217,7 @@ async function main() {
       const jobPath = path.join(dir, 'job.json.txt');
 
       let oldExitedAt = 0;
-      const oldProc = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 2200)'], { windowsHide: true });
+      const oldProc = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 5000)'], { windowsHide: true });
       oldProc.on('exit', () => { oldExitedAt = nowMs(); });
       spawnedPids.add(oldProc.pid);
 
@@ -241,7 +241,15 @@ async function main() {
         !fs.existsSync(jobPath) &&
         runnerLog.includes('old process exited cleanly') &&
         runnerLog.includes('installer exited code=0');
-      record('installer 成功：句柄等待旧进程退出后安装 1 次、再启动应用 1 次、临时包与 job 已清理', ok, { installs: installs.length, apps: apps.length, oldExitedAt, installTs: installs[0] && installs[0].ts, elapsedMs: nowMs() - tStart });
+      record('installer 成功：句柄等待旧进程退出后安装 1 次、再启动应用 1 次、临时包与 job 已清理', ok, {
+        installs: installs.length, apps: apps.length, oldExitedAt, installTs: installs[0] && installs[0].ts, elapsedMs: nowMs() - tStart,
+        argsOk: !!(installs[0] && installs[0].args === '/S'),
+        afterOldExit: oldExitedAt > 0 && !!(installs[0] && installs[0].ts >= oldExitedAt - 200),
+        appAfterInstall: !!(installs[0] && apps[0] && apps[0].ts >= installs[0].ts),
+        doneExists: fs.existsSync(doneFile), installerExists: fs.existsSync(installerPath), jobExists: fs.existsSync(jobPath),
+        logCleanExit: runnerLog.includes('old process exited cleanly'), logInstaller0: runnerLog.includes('installer exited code=0'),
+        logTail: runnerLog.slice(-400)
+      });
       assert.ok(ok, '场景1 断言失败');
     }
 

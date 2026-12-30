@@ -113,7 +113,19 @@
     '手动填写代理': 'Manual proxy',
     '确认': 'Confirm',
     '确认删除': 'Confirm delete',
-    '关闭到托盘': 'Close to tray'
+    '关闭到托盘': 'Close to tray',
+    '添加手动代理': 'Add Manual Proxy',
+    '编辑代理': 'Edit Proxy',
+    '快捷粘贴识别': 'Quick Paste',
+    '识别填入': 'Parse & Fill',
+    '协议类型': 'Protocol',
+    '名称（可选）': 'Name (optional)',
+    '地区（可选）': 'Region (optional)',
+    '备注（可选）': 'Note (optional)',
+    '用户名（可选）': 'Username (optional)',
+    '密码（可选）': 'Password (optional)',
+    '参与代理池自动轮询': 'Include in proxy pool rotation',
+    '测试连接': 'Test Connection'
   };
 
   const ZH_TW = {
