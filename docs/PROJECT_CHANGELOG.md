@@ -1,3 +1,23 @@
+## v3.1.0（2026-12-31 检测页新增 IP 纯净性评分板块）
+
+> 用户向版本说明见 [RELEASE_NOTES_3.1.0.md](RELEASE_NOTES_3.1.0.md)。
+
+### 1. 纯净性评分引擎
+- 新增 `src/controller/purity.js`（纯函数评分 + 带缓存抓取，零新依赖）：
+  - 四个公开免密钥情报源：`ipinfo.io/widget/demo/<ip>`（privacy 标记与 ASN/公司类型）、`proxycheck.io/v2/<ip>?vpn=1&asn=1&risk=1`（proxy/type/risk）、`internetdb.shodan.io/<ip>`（开放端口/tags/vulns）、`ipwho.is/<ip>`（连接类型/国家/时区兜底）。
+  - 归一化与清洗：限制响应 256KB、单源超时 4.2s（+400ms 硬上限）、字段去控制字符与尖括号并截断；proxycheck 非 `ok`（限流/拒绝）按不可用处理。
+  - 评分权重：网络类型 35（Tor 0 / 代理 2 / VPN·中继 4 / 机房 12 / 商业 22 / 移动 30 / 住宅 35）+ 风险与信誉 30（proxycheck risk 线性 + 类别扣分 + 威胁标签每条 -5 上限 15 + CVE 每条 -1.5 上限 8 + 可疑主机名 -3）+ 端口暴露 15（端口数量分档 + 高风险端口每个 -2 上限 8）+ 地理一致性 20（时区 12：一致 12 / 同时区偏移 8 / 同大洲 5 / 不一致 0；语言地区 8：匹配 8 / 未知中性 4 / 不匹配 0）。
+  - 缺失维度跳过并按剩余权重归一化；覆盖不足 100% 时向中性分 60 收缩（避免仅拿到端口数据就报 100 分），`sourceOkCount < 2 || totalWeight < 65` 标记 `limited`；四源全失败返回 `{ok:false}` 不编造分数。
+  - 缓存：按 IP 缓存原始情报 10 分钟、最多 200 条（超限按时间淘汰）；同 IP 并发请求合并为一次；`fresh:true` 绕过缓存；`checkPurity` 永不抛出，返回 `score/grade/gradeLabel/tone/category/headline/dimensions/flags/suggestions/sources/cached/latencyMs`。
+- `src/controller/main.js`：面板 HTTP 服务新增 `/purity` 路由（位于 Host/Sec-Fetch-Site/Origin 同源守卫之后），严格 `purity.isValidIp` 校验（IPv4/IPv6，拒绝 URL/域名/端口/注入字符），限制 `tz/lang/region` 长度，支持 `fresh=1`；非缓存结果记录脱敏 IP（IPv4 末段打码、IPv6 仅前两段）与耗时/评分，不记录完整出口 IP。
+- `src/ui/fp-panel.html`：在「出口 IP」下方新增全宽「IP 纯净性评分」卡片（评分仪表、等级/类别、风险标签、四维进度条与说明、建议列表、四源状态、缓存/耗时、重测按钮、加载骨架与错误重试）；出口 IP 解析成功后延迟 120ms 异步发起 `/purity`，不阻塞首屏与站点探测；重测携带 `fresh=1`；失败态不影响其他卡片；全部外部 API 输出经 `esc()` 转义后写入 DOM。
+
+### 2. 测试与验证
+- 新增 `tests/unit/purity.test.js`（11 项）：IPv4/IPv6 校验与非法输入拒绝、四源归一化与危险字符清洗、干净住宅 100 分、机房 67 分、Tor/VPN/开放代理低分与建议、地理不一致扣分、仅端口数据源降级（66 分 + limited）、全失败不编造、`checkPurity` 并发去重/缓存命中/fresh/单源失败/IPv6 编码。
+- 新增 `tests/integration/test-purity-panel-e2e.js`（`npm run test:purity-e2e`，headless Chrome，不依赖外网，11 项）：用真实 `fp-panel.html` + 由 `purity.scorePurity` 生成的 mock `/purity` 响应，验证 `/purity` 人为延迟 1 秒时出口 IP 先渲染且评分卡先显示加载态（首屏非阻塞）、67 分/4 维度/标签/建议/四源状态渲染、重测携带 `fresh=1`、接口失败显示错误与重试按钮并可恢复、全程 0 个未捕获 JS 异常。
+- 真实主进程接口实测（隔离 `MIRAGE_DATA_DIR` 临时 Electron 实例）：`/purity?ip=8.8.8.8&tz=America/Los_Angeles&lang=en-US&region=US-美国` 首次 200 返回 `score=67 一般`、四源可用；同参数二次请求 **4ms** 返回 `cached=true`；非法 IP 返回 400；`Sec-Fetch-Site: cross-site` 与伪造 Host 均返回 403。
+- 回归：`npm test` **171/171**；`test:purity-e2e` 11/11；`test:ipc-e2e` 源码版与打包版均 14/14（打包版含检测页纯净性板块 DOM 断言）；`test:v30-ui-e2e` 打包版 11/11；`test:v30-e2e`（headless 41/41）、`test:chrome-e2e` 17/17、`test:manual-proxy-ui-e2e` 11/11 等未触及路径沿用 v3.0.0 验证结果。
+
 ## v3.0.0（2026-12-31 指纹体检、Worker/跨站 iframe 注入、Cookie 迁移、加密备份与批量管理）
 
 > 用户向版本说明见 [RELEASE_NOTES_3.0.0.md](RELEASE_NOTES_3.0.0.md)。

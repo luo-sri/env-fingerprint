@@ -128,7 +128,7 @@ Write-Output (@($procs).Count)
     }
 
     const ver = await ipc('app:version');
-    ok('app-version-3.0.0', ver && ver.version === '3.0.0', ver && { version: ver.version });
+    ok('app-version-3.1.0', ver && ver.version === '3.1.0', ver && { version: ver.version });
 
     const chk = await ipc('chrome:check');
     ok('chrome-check-native', chk && chk.available === true && chk.builtin === false && /chrome\.exe$/i.test(chk.path || ''), chk);
@@ -150,11 +150,11 @@ Write-Output (@($procs).Count)
     const pConn = await CdpConn.open(panelPages[0].webSocketDebuggerUrl);
     await sleep(600);
     const pageEval = await pConn.send('Runtime.evaluate', {
-      expression: 'JSON.stringify({fp: window.__mirageFpApplied===true, hw: navigator.hardwareConcurrency, title: document.title, bodyLen: document.body ? document.body.innerHTML.length : 0})',
+      expression: 'JSON.stringify({fp: window.__mirageFpApplied===true, hw: navigator.hardwareConcurrency, title: document.title, bodyLen: document.body ? document.body.innerHTML.length : 0, purity: !!(document.querySelector(\'#t-purity\') && document.querySelector(\'#purity-card\') && document.querySelector(\'#btn-purity-refresh\'))})',
       returnByValue: true
     });
     const pe = JSON.parse(pageEval.result.value);
-    ok('panel-page-has-fingerprint-and-real-dom', pe.fp === true && pe.hw === profA.fingerprint.hardwareConcurrency && pe.bodyLen > 5000, pe);
+    ok('panel-page-has-fingerprint-and-real-dom', pe.fp === true && pe.hw === profA.fingerprint.hardwareConcurrency && pe.bodyLen > 5000 && pe.purity === true, pe);
     pConn.close();
 
     const fpCheck = await ipc('chrome:fpcheck', profA.id);

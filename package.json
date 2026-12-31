@@ -1,7 +1,7 @@
 {
   "name": "browser-env-fingerprint-plugin",
   "productName": "指纹环境浏览器",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "指纹环境浏览器 - 多环境指纹与代理隔离工具",
   "main": "src/controller/main.js",
   "license": "MIT",
@@ -11,7 +11,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/unit/fp-gen.test.js tests/unit/core.test.js tests/unit/subscription.test.js tests/unit/channels.test.js tests/unit/proxy-channel-state.test.js tests/unit/storage.test.js tests/unit/geo.test.js tests/unit/updater.test.js tests/unit/fallback.test.js tests/unit/favicon.test.js tests/unit/v26.test.js tests/unit/native-chrome.test.js tests/unit/win-build-signing.test.js tests/unit/update-runner.test.js tests/unit/manual-proxy.test.js tests/unit/env-icon-guard.test.js tests/unit/v30.test.js",
+    "test": "node --test tests/unit/fp-gen.test.js tests/unit/core.test.js tests/unit/subscription.test.js tests/unit/channels.test.js tests/unit/proxy-channel-state.test.js tests/unit/storage.test.js tests/unit/geo.test.js tests/unit/updater.test.js tests/unit/fallback.test.js tests/unit/favicon.test.js tests/unit/v26.test.js tests/unit/native-chrome.test.js tests/unit/win-build-signing.test.js tests/unit/update-runner.test.js tests/unit/manual-proxy.test.js tests/unit/env-icon-guard.test.js tests/unit/v30.test.js tests/unit/purity.test.js",
     "test:proxy-protocols": "node tests/integration/test-manual-proxy-protocols.js",
     "test:manual-proxy-ui-e2e": "node tests/integration/test-manual-proxy-ui-e2e.js",
     "test:icon-guard-e2e": "node tests/integration/test-env-icon-guard-e2e.js",
@@ -19,6 +19,7 @@
     "test:identity-e2e": "node tests/integration/test-profile-identity-e2e.js",
     "test:v30-e2e": "node tests/integration/test-v30-fingerprint-e2e.js",
     "test:v30-ui-e2e": "node tests/integration/test-v30-ui-e2e.js",
+    "test:purity-e2e": "node tests/integration/test-purity-panel-e2e.js",
     "test:ipc-e2e": "node tests/integration/test-main-ipc-e2e.js",
     "check:release-notes": "node scripts/check-release-notes.js",
     "check:public-push": "node scripts/check-public-push.js",

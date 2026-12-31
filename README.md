@@ -1,6 +1,6 @@
 # 指纹环境浏览器
 
-![version](https://img.shields.io/badge/version-3.0.0-blue)
+![version](https://img.shields.io/badge/version-3.1.0-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![browser](https://img.shields.io/badge/browser-Google%20Chrome-4285F4)
 ![kernel](https://img.shields.io/badge/mihomo-内置代理内核-FF6B35)
@@ -65,6 +65,7 @@
 - **文档脚本执行前注入**：采用 CDP `Target.setAutoAttach`（`waitForDebuggerOnStart: true`、flatten 会话常驻）在目标渲染上下文暂停阶段注册脚本、UA 覆盖与 `Emulation.setTimezoneOverride` / `setLocaleOverride` 内核级时区/区域覆盖，随后放行执行。对新标签页、跨站跳转与 iframe 均生效，避免首帧未注入或注入后整页重刷。
 - **Worker 与跨域 iframe 同步注入**：页面级 `Target.setAutoAttach` 接管 Dedicated Worker、Shared Worker 与 OOPIF（跨站 iframe），在 Worker 启动暂停阶段注入 Worker 专用脚本，使 Worker/OffscreenCanvas 内的 `navigator`、时区、语言与主页面保持一致。
 - **指纹体检**：详情页「🩺 指纹体检」对运行中的环境实时采集 30+ 项真实可见特征并与环境配置逐项比对，输出 0–100 评分、不一致项与跳过项；检测页同步展示 WebGPU、Intl 区域、UA-CH、Audio 指纹、语音/媒体设备数量与 WebRTC 泄漏检查。
+- **IP 纯净性评分（v3.1）**：环境检测页新增「IP 纯净性评分」板块，聚合 ipinfo、proxycheck、Shodan InternetDB、ipwho.is 四个公开 IP 情报源，从网络类型（住宅/商业/移动/机房/VPN/代理/Tor）、风险与信誉、开放端口暴露、IP 与浏览器环境的时区/语言一致性四个维度计算 0–100 分，给出等级、分项条、风险标签与改进建议；异步加载不阻塞出口 IP 与连通性检测首屏，原始情报按 IP 缓存 10 分钟，支持一键重测（绕过缓存）。
 - **时区与语言策略**：时区默认跟随代理出口 IP 所在地区；新建环境语言默认跟随应用界面语言，也可在创建时单独指定。
 - **指纹热切换**：支持不关闭 Chrome 更新指纹配置（重连 CDP 并刷新当前文档），以及「一键换环境」生成全新种子与机器码。
 
@@ -101,12 +102,12 @@
 
 ### 下载安装包
 
-前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v3.0.0`）：
+前往 [GitHub Releases](https://github.com/luo-sri/env-fingerprint/releases) 下载最新版本（`v3.1.0`）：
 
 | Release 附件（英文文件名） | 本地构建产物（中文文件名） | 说明 |
 |---|---|---|
-| `browser-env-fingerprint-Setup-3.0.0.exe` | `指纹环境浏览器-安装包-3.0.0.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
-| `browser-env-fingerprint-Portable-3.0.0.exe` | `指纹环境浏览器-便携版-3.0.0.exe` | 免安装便携版，双击直接运行 |
+| `browser-env-fingerprint-Setup-3.1.0.exe` | `指纹环境浏览器-安装包-3.1.0.exe` | NSIS 安装版（推荐）：可选安装目录、自动备份恢复配置、卸载可选是否保留个人数据 |
+| `browser-env-fingerprint-Portable-3.1.0.exe` | `指纹环境浏览器-便携版-3.1.0.exe` | 免安装便携版，双击直接运行 |
 
 > Release 附件统一使用英文文件名（避免平台对非 ASCII 字符的清洗），本地中文名仅供辨认，两者内容一致。
 
@@ -181,6 +182,7 @@ src/
 │   ├── subscription.js / egress.js / favicon-cache.js     # 订阅解析、出口取证与官方图标缓存
 │   ├── manual-proxy.js / proxy-schemes.js(shared)         # 手动代理增删改与 6 协议解析、Chrome 代理参数映射
 │   ├── backup.js / cookie-utils.js / panel-guard.js       # 加密备份格式、Cookie 规范化与检测页同源守卫
+│   ├── purity.js          # 出口 IP 纯净性评分（四源情报聚合、10 分钟缓存、四维评分与降级）
 │   ├── profile-manager.js / store.js / secrets.js         # 环境配置、复制/导入与 DPAPI 加密存储
 │   └── updater.js     # GitHub Release 自动更新与更新包 SHA-256 完整性校验
 ├── ui/                # 控制器界面（index.html/css/js、i18n.js）与检测页（fp-panel.html）
@@ -216,7 +218,7 @@ tests/                 # 单元测试与端到端集成测试
 
 该问题在 v2.8.1 已根治：自动更新不再生成和执行 `.cmd` 批处理脚本，改为使用无控制台窗口的更新执行器（按进程句柄精确等待旧应用退出、校验安装程序退出码成功后再启动应用一次），全程不会弹出命令行或终端窗口。
 
-注意：应用内更新重启时执行的是**旧版本自身的更新程序**。若你正使用 v2.8.0 或更早版本，建议本次直接在本页 Release 下载最新的 `browser-env-fingerprint-Setup-3.0.0.exe` 手动双击覆盖安装一次（个人配置与数据默认保留，手动覆盖安装不经过更新脚本，不会弹命令窗口）；升级到 v2.8.1 及以上版本之后，再使用应用内「检查更新 → 立即重启并完成更新」即全程无命令窗口。
+注意：应用内更新重启时执行的是**旧版本自身的更新程序**。若你正使用 v2.8.0 或更早版本，建议本次直接在本页 Release 下载最新的 `browser-env-fingerprint-Setup-3.1.0.exe` 手动双击覆盖安装一次（个人配置与数据默认保留，手动覆盖安装不经过更新脚本，不会弹命令窗口）；升级到 v2.8.1 及以上版本之后，再使用应用内「检查更新 → 立即重启并完成更新」即全程无命令窗口。
 </details>
 
 <details>
@@ -273,13 +275,14 @@ Chrome 的 `--proxy-server` 参数不支持内嵌账号密码。应用对带认�
 常用开发命令：
 
 ```bash
-npm test                     # 单元测试（当前 160 项全部通过）
+npm test                     # 单元测试（当前 171 项全部通过）
 npm run check:release-notes  # 校验 Release 说明格式与敏感信息红线
 npm run check:public-push    # 推送前检查公开仓库边界与敏感信息
 npm run test:proxy-protocols # 六种代理协议出口取证、认证、远程 DNS 与中继透传集成测试（本地 mock）
 npm run test:manual-proxy-ui-e2e # 代理池手动添加弹窗真实 Electron UI 点击流端到端测试
 npm run test:v30-e2e         # v3.0 指纹 E2E（headless Chrome：Worker/跨站 iframe/WebGPU/体检/Cookie）
 npm run test:v30-ui-e2e      # v3.0 新界面 Electron E2E（批量/搜索/备份弹窗/复制环境/体检报告）
+npm run test:purity-e2e      # v3.1 IP 纯净性评分面板 E2E（headless Chrome：首屏非阻塞/渲染/重测/失败重试）
 npm run test:icon-guard-e2e  # 脱离主程序的常驻图标守护与目录快捷方式任务栏图标端到端测试
 npm run test:chrome-e2e      # 原生 Chrome 组件级端到端测试（真实启动 Chrome）
 npm run test:identity-e2e    # 免登录默认身份、书签收藏与跨身份任务栏图标持久化端到端测试

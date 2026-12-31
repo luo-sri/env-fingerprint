@@ -222,6 +222,14 @@ TCP 连接代理
 
 > 改代码后请跑 `npm test`，其中 `tests/unit/channels.test.js` 会做「UI 调用 ↔ preload 白名单 ↔ ipcMain.handle」三方静态一致性检查。
 
+### 检测页面板 HTTP 服务
+
+本机 `127.0.0.1:<随机端口>` 面板服务除 `/panel`、`/favicon`、`/probe`、`/egress` 外，v3.1 新增 `/purity`（IP 纯净性评分）：
+
+- 入口先经过 `src/controller/panel-guard.js` 的 Host / `Sec-Fetch-Site` / Origin 同源校验；`/purity` 仅接受 `net.isIP()` 合法的 IPv4/IPv6 字符串（不接受 URL），上游固定为 4 个公开情报源（ipinfo、proxycheck、Shodan InternetDB、ipwho.is），无 SSRF 面。
+- `src/controller/purity.js` 并行抓取四源（单源 4.2s 超时、响应上限 256KB），按 IP 缓存原始情报 10 分钟（最多 200 条），并发同 IP 合并为一次；评分是纯函数 `scorePurity(intel, {tz, lang, region})`，四维权重 35/30/15/20，任一源失败时该维度跳过并按剩余权重归一化，覆盖不足时向中性分 60 收缩并标记 `limited`。
+- 面板在出口 IP 解析完成后延迟 120ms 异步请求 `/purity`，不阻塞首屏与站点探测；点击「重测」携带 `fresh=1` 绕过缓存；请求失败展示错误与重试按钮，不影响其他卡片。
+
 ---
 
 ## 8. 数据流：代理池同步

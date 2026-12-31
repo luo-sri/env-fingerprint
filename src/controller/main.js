@@ -25,6 +25,7 @@ const faviconCache = require('./favicon-cache');
 const backup = require('./backup');
 const cookieUtils = require('./cookie-utils');
 const panelGuard = require('./panel-guard');
+const purity = require('./purity');
 
 // 环境检测面板（由本地 HTTP 服务提供，避免 file:// 下 fetch 受限，且能携带校验参数）
 const FP_PANEL_FILE = path.join(__dirname, '..', 'ui', 'fp-panel.html');
@@ -637,6 +638,29 @@ function startPanelServer() {
             res.writeHead(404, Object.assign({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
             res.end('no favicon');
           }
+          return;
+        }
+        if (u.pathname === '/purity') {
+          // v3.1 IP 纯净性评分：仅接受合法 IP（固定公开情报源，不接受任意 URL，无 SSRF 面）
+          const ip = String(u.searchParams.get('ip') || '').trim();
+          if (!purity.isValidIp(ip)) {
+            res.writeHead(400, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
+            res.end(JSON.stringify({ ok: false, error: 'IP 地址格式无效' }));
+            return;
+          }
+          const ctx = {
+            tz: String(u.searchParams.get('tz') || '').slice(0, 64),
+            lang: String(u.searchParams.get('lang') || '').slice(0, 20),
+            region: String(u.searchParams.get('region') || '').slice(0, 40)
+          };
+          const fresh = u.searchParams.get('fresh') === '1';
+          const r = await purity.checkPurity(ip, ctx, { fresh });
+          if (!r.cached && logger) {
+            const masked = ip.indexOf(':') >= 0 ? ip.split(':').slice(0, 2).join(':') + ':*' : ip.replace(/\.\d+$/, '.x');
+            logger.info('[纯净性] 评分完成', { ok: r.ok, score: r.score, grade: r.grade, sources: r.sourceOkCount, latencyMs: r.latencyMs, ip: masked });
+          }
+          res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
+          res.end(JSON.stringify(r));
           return;
         }
         if (u.pathname === '/probe') {

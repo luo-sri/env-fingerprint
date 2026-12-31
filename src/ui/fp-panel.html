@@ -448,6 +448,89 @@ button { font-family: inherit; }
   color: var(--dim);
 }
 
+/* ==================== IP 纯净性评分（v3.1） ==================== */
+.ci-teal { background: rgba(13,148,136,.14); }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.fail { background: var(--fail-soft); color: var(--fail); }
+.pill.blue { background: var(--accent-soft); color: var(--accent); }
+.purity-loading {
+  display: flex; align-items: center; gap: 8px; padding: 6px 0 8px;
+  font-size: 12.5px; color: var(--dim); line-height: 1.5;
+}
+.purity-top { display: flex; gap: 16px; align-items: stretch; flex-wrap: wrap; margin-bottom: 12px; }
+.purity-gauge {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
+  min-width: 228px; padding: 12px 16px; border-radius: 14px;
+  background: var(--card-2); border: 1px solid var(--border);
+}
+.purity-score {
+  font-family: var(--mono); font-size: 36px; font-weight: 800; line-height: 1;
+  letter-spacing: -1.5px; color: var(--accent);
+}
+.purity-score span { font-size: 11.5px; font-weight: 600; color: var(--dim); letter-spacing: 0; margin-left: 1px; }
+.purity-score.tone-ok { color: var(--ok); }
+.purity-score.tone-blue { color: var(--accent); }
+.purity-score.tone-warn { color: var(--warn); }
+.purity-score.tone-fail { color: var(--fail); }
+.purity-grade { font-size: 12.5px; font-weight: 700; color: var(--ink); line-height: 1.55; }
+.purity-grade .tone-ok { color: var(--ok); }
+.purity-grade .tone-blue { color: var(--accent); }
+.purity-grade .tone-warn { color: var(--warn); }
+.purity-grade .tone-fail { color: var(--fail); }
+.purity-grade small { display: block; font-weight: 500; color: var(--dim); font-size: 11.5px; margin-top: 2px; }
+.purity-summary { flex: 1 1 260px; min-width: 220px; display: flex; flex-direction: column; justify-content: center; gap: 7px; }
+.purity-headline { font-size: 13px; font-weight: 700; color: var(--ink); line-height: 1.5; }
+.purity-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.purity-tag {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+  background: var(--card-3); color: var(--ink-2); font-size: 11px; font-weight: 600; line-height: 1.5;
+}
+.purity-tag.ok { background: var(--ok-soft); color: var(--ok); }
+.purity-tag.blue { background: var(--accent-soft); color: var(--accent); }
+.purity-tag.warn { background: var(--warn-soft); color: var(--warn); }
+.purity-tag.fail { background: var(--fail-soft); color: var(--fail); }
+.purity-dims { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 12px; margin: 2px 0 12px; }
+.purity-dim { padding: 10px 12px; border-radius: 12px; background: var(--card-2); border: 1px solid var(--border); min-width: 0; }
+.purity-dim.skip { opacity: .62; }
+.purity-dim-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; font-weight: 700; color: var(--ink); }
+.purity-dim-val { font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--dim); white-space: nowrap; }
+.purity-bar { height: 6px; border-radius: 999px; background: var(--card-3); overflow: hidden; margin: 7px 0 6px; }
+.purity-bar > i { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width .35s ease; }
+.purity-bar > i.ok { background: var(--ok); }
+.purity-bar > i.warn { background: var(--warn); }
+.purity-bar > i.fail { background: var(--fail); }
+.purity-dim-text { font-size: 11px; color: var(--dim); line-height: 1.55; word-break: break-word; }
+.purity-suggest {
+  margin: 0 0 10px; padding: 9px 12px; border-radius: 12px;
+  background: var(--card-2); border: 1px dashed var(--border-strong);
+  font-size: 12px; line-height: 1.65; color: var(--ink-2);
+}
+.purity-suggest b { color: var(--ink); }
+.purity-suggest ul { margin: 3px 0 0; padding-left: 18px; }
+.purity-suggest li { margin: 1px 0; }
+.purity-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  font-size: 11px; color: var(--faint); line-height: 1.6;
+}
+.purity-src { display: inline-flex; align-items: center; gap: 4px; }
+.purity-src i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; }
+.purity-src.fail { color: var(--fail); }
+.purity-src.fail i { background: var(--fail); }
+.purity-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: 12px; background: var(--warn-soft); color: var(--warn);
+  font-size: 12.5px; line-height: 1.6;
+}
+.purity-error button {
+  border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 8px;
+  padding: 5px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+@media (max-width: 720px) {
+  .purity-gauge { flex: 1 1 100%; }
+  .purity-score { font-size: 32px; }
+}
+
 /* ==================== 结论条 ==================== */
 .verdict {
   display: flex;
@@ -717,6 +800,28 @@ button { font-family: inherit; }
         </div>
       </div>
       <div class="hint">通过代理出口访问公网获取，反映网站看到的真实 IP</div>
+    </section>
+
+    <!-- ==================== IP 纯净性评分（v3.1） ==================== -->
+    <section class="card wide" aria-labelledby="t-purity">
+      <div class="card-head">
+        <div class="card-icon ci-teal" aria-hidden="true">🛡️</div>
+        <div class="card-title">
+          <h2 id="t-purity">IP 纯净性评分 <span class="pill" id="purity-pill">待检测</span></h2>
+          <p class="card-sub">代理类型 · 风险情报 · 端口暴露 · 地理一致性</p>
+        </div>
+        <button id="btn-purity-refresh" class="btn" type="button" title="重新获取纯净性评分">
+          <span class="btn-ico" aria-hidden="true">↻</span>重测
+        </button>
+      </div>
+      <div class="card-body">
+        <div id="purity-card">
+          <div class="purity-loading"><span class="spinner"></span>等待出口 IP 后评估纯净性…</div>
+          <div class="skel-row"><span class="skel skel-k md"></span><span class="skel skel-v"></span></div>
+          <div class="skel-row"><span class="skel skel-k sm"></span><span class="skel skel-v md"></span></div>
+        </div>
+      </div>
+      <div class="hint">评估当前出口 IP 的匿名/机房特征、风险评分、开放端口及与浏览器环境的时区/语言一致性；仅将出口 IP 发送给公开 IP 情报源，不包含任何环境或账号数据。评分仅供风险参考，不代表目标站点的实际判定。</div>
     </section>
 
     <!-- ==================== 快捷导航 ==================== -->
@@ -1766,6 +1871,160 @@ button { font-family: inherit; }
     box.appendChild(frag);
   }
 
+  /* ==================== IP 纯净性评分（v3.1，异步不阻塞首屏） ==================== */
+  var puritySeq = 0;
+  var purityLastIp = '';
+  var purityState = { ip: '', loading: false, data: null, error: '' };
+  var PURITY_SRC_LABEL = { ipinfo: 'ipinfo', proxycheck: 'proxycheck', internetdb: 'Shodan', ipwho: 'ipwho.is' };
+
+  function purityTone(tone) {
+    return (tone === 'ok' || tone === 'blue' || tone === 'warn' || tone === 'fail') ? tone : 'blue';
+  }
+  function puritySkeleton() {
+    return '<div class="purity-loading"><span class="spinner"></span>正在聚合 IP 纯净性情报（通常 1~3 秒）…</div>' +
+      '<div class="skel-row"><span class="skel skel-k md"></span><span class="skel skel-v"></span></div>' +
+      '<div class="skel-row"><span class="skel skel-k sm"></span><span class="skel skel-v md"></span></div>';
+  }
+  function renderPurity() {
+    var box = el('purity-card');
+    if (!box) return;
+    var pill = el('purity-pill');
+    var btn = el('btn-purity-refresh');
+    if (btn) { btn.disabled = !!purityState.loading; btn.classList.toggle('spinning', !!purityState.loading); }
+    if (purityState.loading) {
+      if (pill) { pill.className = 'pill'; pill.textContent = '评估中…'; }
+      box.innerHTML = puritySkeleton();
+      return;
+    }
+    if (purityState.error) {
+      if (pill) { pill.className = 'pill fail'; pill.textContent = '暂不可用'; }
+      box.innerHTML = '<div class="purity-error"><span>⚠ ' + esc(purityState.error) + '</span><button type="button" id="btn-purity-retry-inline">重试</button></div>';
+      return;
+    }
+    var d = purityState.data;
+    if (!d) return;
+    var tone = purityTone(d.tone);
+    if (pill) { pill.className = 'pill ' + tone; pill.textContent = (d.gradeLabel || '') + ' · ' + d.score + ' 分'; }
+
+    var tags = [];
+    var fl = d.flags || {};
+    if (fl.tor) tags.push(['Tor 出口', 'fail']);
+    if (fl.vpn) tags.push(['VPN 出口', 'fail']);
+    if (fl.relay) tags.push(['隐私中继', 'fail']);
+    if (fl.proxy) tags.push(['代理特征', 'fail']);
+    if (fl.hosting) tags.push(['机房/托管', 'warn']);
+    if (fl.mobile) tags.push(['移动网络', 'ok']);
+    if (!fl.tor && !fl.vpn && !fl.relay && !fl.proxy && !fl.hosting && !fl.mobile) tags.push(['未发现代理/机房特征', 'ok']);
+    if (d.riskScore != null) tags.push(['风险评分 ' + Math.round(d.riskScore) + '/100', d.riskScore >= 60 ? 'fail' : (d.riskScore >= 30 ? 'warn' : 'ok')]);
+    else tags.push(['风险分未知', 'warn']);
+    if (Array.isArray(d.ports)) tags.push(['开放端口 ' + d.ports.length + ' 个', (d.riskyPorts && d.riskyPorts.length) ? 'fail' : (d.ports.length > 5 ? 'warn' : 'ok')]);
+    var okSrc = Number(d.sourceOkCount) || 0;
+    tags.push(['数据源 ' + okSrc + '/4', okSrc >= 3 ? 'ok' : (okSrc >= 2 ? 'warn' : 'fail')]);
+    if (d.cached) tags.push(['缓存', 'blue']);
+    var tagHtml = tags.map(function (t) { return '<span class="purity-tag ' + t[1] + '">' + esc(t[0]) + '</span>'; }).join('');
+
+    var dimHtml = (d.dimensions || []).map(function (dim) {
+      var pct = dim.available ? Math.max(0, Math.min(100, Number(dim.percent) || 0)) : 0;
+      var dtone = dim.available ? purityTone(dim.tone) : '';
+      var val = dim.available ? ((Math.round((Number(dim.earned) || 0) * 10) / 10) + ' / ' + dim.max) : '跳过';
+      return '<div class="purity-dim' + (dim.available ? '' : ' skip') + '">' +
+        '<div class="purity-dim-head"><span>' + esc(dim.label) + '</span><span class="purity-dim-val">' + esc(val) + '</span></div>' +
+        '<div class="purity-bar"><i class="' + dtone + '" style="width:' + pct + '%"></i></div>' +
+        '<div class="purity-dim-text">' + esc(dim.text || '') + '</div></div>';
+    }).join('');
+
+    var sugg = (d.suggestions || []).slice(0, 4);
+    var suggHtml = sugg.length ? ('<div class="purity-suggest"><b>建议</b><ul>' + sugg.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ul></div>') : '';
+
+    var srcHtml = ['ipinfo', 'proxycheck', 'internetdb', 'ipwho'].map(function (k) {
+      var s = (d.sources && d.sources[k]) || null;
+      var ok = !!(s && s.ok);
+      var title = ok ? ('可用' + (s.ms != null ? '（' + s.ms + ' ms）' : '')) : ((s && s.error) || '不可用');
+      return '<span class="purity-src' + (ok ? '' : ' fail') + '" title="' + esc(title) + '"><i></i>' + esc(PURITY_SRC_LABEL[k] || k) + (ok ? '' : ' 不可用') + '</span>';
+    }).join('');
+    var metaParts = [];
+    if (d.limited) metaParts.push('<span class="st-warn">数据源较少，评分仅供参考</span>');
+    metaParts.push(srcHtml);
+    if (d.latencyMs != null) metaParts.push('<span>' + (d.cached ? '缓存命中' : ('耗时 ' + d.latencyMs + ' ms')) + '</span>');
+    if (d.checkedAt) {
+      try { metaParts.push('<span>更新 ' + esc(new Date(d.checkedAt).toLocaleTimeString()) + '</span>'); } catch (e) {}
+    }
+
+    box.innerHTML =
+      '<div class="purity-top">' +
+        '<div class="purity-gauge">' +
+          '<div class="purity-score tone-' + tone + '">' + esc(d.score) + '<span>/100</span></div>' +
+          '<div class="purity-grade"><span class="tone-' + tone + '">' + esc(d.gradeLabel || '') + '</span><small>' + esc(d.categoryLabel || '') + '</small></div>' +
+        '</div>' +
+        '<div class="purity-summary">' +
+          '<div class="purity-headline">' + esc(d.headline || '') + '</div>' +
+          '<div class="purity-tags">' + tagHtml + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="purity-dims">' + dimHtml + '</div>' +
+      suggHtml +
+      '<div class="purity-meta">' + metaParts.join('') + '</div>';
+  }
+
+  function loadPurity(ip, force) {
+    if (!ip) {
+      purityState = { ip: '', loading: false, data: null, error: '未获取到出口 IP，无法评估纯净性' };
+      renderPurity();
+      return;
+    }
+    if (!hasHttp()) {
+      purityState = { ip: ip, loading: false, data: null, error: '当前页面不是本地服务来源，无法调用纯净性接口' };
+      renderPurity();
+      return;
+    }
+    if (purityState.loading && purityState.ip === ip && !force) return;
+    purityLastIp = ip;
+    var seq = ++puritySeq;
+    purityState = { ip: ip, loading: true, data: null, error: '' };
+    renderPurity();
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    var url = '/purity?ip=' + encodeURIComponent(ip) +
+      '&tz=' + encodeURIComponent(tz) +
+      '&lang=' + encodeURIComponent(navigator.language || '') +
+      '&region=' + encodeURIComponent(P.region || '') +
+      (force ? '&fresh=1' : '');
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 12000);
+    fetch(url, { cache: 'no-store', credentials: 'omit', signal: ctrl.signal })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        clearTimeout(timer);
+        if (seq !== puritySeq) return;
+        if (!data || data.ok === false) {
+          purityState = { ip: ip, loading: false, data: null, error: (data && data.error) || '纯净性评估失败' };
+        } else {
+          purityState = { ip: ip, loading: false, data: data, error: '' };
+        }
+        renderPurity();
+      })
+      .catch(function (e) {
+        clearTimeout(timer);
+        if (seq !== puritySeq) return;
+        var msg = (e && e.name === 'AbortError') ? '纯净性检测超时，请点击重试' : ('纯净性检测失败：' + ((e && e.message) || '网络异常'));
+        purityState = { ip: ip, loading: false, data: null, error: msg };
+        renderPurity();
+      });
+  }
+
+  function refreshPurity() {
+    var ip = purityLastIp || purityState.ip;
+    if (!ip) {
+      purityState = { ip: '', loading: false, data: null, error: '尚未获取到出口 IP，请等待出口 IP 检测完成后再试' };
+      renderPurity();
+      return;
+    }
+    loadPurity(ip, true);
+  }
+
   /* ==================== 启动：首屏同步渲染结构，网络任务延后 ==================== */
   var booted = false;
   function realBoot() {
@@ -1784,6 +2043,13 @@ button { font-family: inherit; }
     sysInfo();
     var retest = el('btn-retest');
     if (retest) retest.addEventListener('click', function () { runSiteTest(); });
+    var purityBtn = el('btn-purity-refresh');
+    if (purityBtn) purityBtn.addEventListener('click', refreshPurity);
+    var purityBox = el('purity-card');
+    if (purityBox) purityBox.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.id === 'btn-purity-retry-inline') refreshPurity();
+    });
 
     // 注意：不能用 requestAnimationFrame 调度 —— 窗口在后台/被遮挡时 rAF 会暂停，
     // 检测页会一直停在"检测中"。用 setTimeout 保证后台窗口也能跑完检测。
@@ -1792,9 +2058,20 @@ button { font-family: inherit; }
       runNetCheck();
       runSiteTest();
       fetchEgressIp().then(function (res) {
-        if (res) showIp(res);
-        else showIpFail();
-      }, showIpFail);
+        if (res) {
+          showIp(res);
+          // 纯净性评分异步执行：不阻塞出口 IP/站点探测首屏；120ms 后再发起，先让 IP 卡片完成绘制
+          setTimeout(function () { loadPurity(res.ip, false); }, 120);
+        } else {
+          showIpFail();
+          purityState = { ip: '', loading: false, data: null, error: '未获取到出口 IP，无法评估纯净性' };
+          renderPurity();
+        }
+      }, function () {
+        showIpFail();
+        purityState = { ip: '', loading: false, data: null, error: '未获取到出口 IP，无法评估纯净性' };
+        renderPurity();
+      });
     }, 0);
     // Canvas / WebGL 指纹计算稍后执行，避免占用首屏与网络启动时机
     setTimeout(fpInfo, 40);
