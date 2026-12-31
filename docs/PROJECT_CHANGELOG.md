@@ -1,6 +1,6 @@
 ## v3.2.0（2026-12-31 检测页布局调整与多环境统一管理窗口）
 
-> 用户向版本说明（Release Notes）在构建发布时生成；本版本尚未打包发布。
+> 用户向版本说明（Release Notes）：`docs/RELEASE_NOTES_3.2.0.md`；本版本已构建并发布 GitHub Release `v3.2.0`。
 
 ### 1. 检测页面板布局调整
 - `src/ui/fp-panel.html`：
@@ -34,7 +34,7 @@
 
 ### 4. 验证
 - `npm test`：**180/180**；`test:manager-e2e`：**52/52**；`test:purity-e2e`：12/12；`test:v30-ui-e2e`：15/15（含打赏收款码渲染与客服 QQ 居中）；`test:ipc-e2e`：14/14；`test:chrome-e2e`：17/17；`test:v30-e2e`：41/41；`test:icon-guard-e2e`：12/12 全部通过。
-- 说明：本版本按要求暂未构建安装包与推送仓库。
+- 构建与发布：版本 3.2.0；`指纹环境浏览器-安装包-3.2.0.exe` 125,774,915 B（SHA-256 `ca1482692c5f013805989583ce97b1c674c3a9766538232f75e49c61b0134ed4`）；`指纹环境浏览器-便携版-3.2.0.exe` 114,876,717 B（SHA-256 `c31f9f7eb41e2a37a2f0ceef639abd80d565d6feda815fe12966fcae4f2426f8`）；`verify:win-artifacts -- --expect unsigned` 通过；GitHub Release `v3.2.0`（id `505398433`），线上校验（正文、附件大小/digest、线上更新检查、安装包 SHA-256 校验）全部通过，Actions `Release Notes Check` run `52973388040` success。打包版 `test:v30-ui-e2e` 15/15（含打包内 asar 收款码渲染与客服 QQ 居中）。
 
 ## v3.1.0（2026-12-31 检测页新增 IP 纯净性评分板块）
 
