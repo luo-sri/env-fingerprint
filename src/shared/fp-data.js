@@ -5,22 +5,23 @@
  */
 'use strict';
 
-// ---- WebGL ANGLE 渲染器（Windows D3D11 真实字符串）----
-// 每项: { renderer, unmaskedVendor }
+// ---- WebGL ANGLE 渲染器（Windows D3D11 真实字符串）+ WebGPU 适配器信息 ----
+// 每项: { vendor(ANGLE), renderer, webgpu: { vendor, architecture, device, description } }
+// webgpu 字段按真实显卡公开的 PCI ID / 微架构填写，保证 WebGL 与 WebGPU 指向同一块显卡。
 const GPU_POOL = [
-  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER (0x000021C4) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1050 Ti (0x00001C82) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 2060 (0x00001F08) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) HD Graphics 620 (0x00005916) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'AMD', renderer: 'ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'AMD', renderer: 'ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'AMD', renderer: 'ANGLE (AMD, AMD Radeon RX 580 2048SP (0x00006FDF) Direct3D11 vs_5_0 ps_5_0, D3D11)' }
+  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x10de', architecture: 'ampere', device: '0x2503', description: 'NVIDIA GeForce RTX 3060' } },
+  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x10de', architecture: 'ada', device: '0x2882', description: 'NVIDIA GeForce RTX 4060' } },
+  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER (0x000021C4) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x10de', architecture: 'turing', device: '0x21c4', description: 'NVIDIA GeForce GTX 1660 SUPER' } },
+  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x10de', architecture: 'ampere', device: '0x2484', description: 'NVIDIA GeForce RTX 3070' } },
+  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1050 Ti (0x00001C82) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x10de', architecture: 'pascal', device: '0x1c82', description: 'NVIDIA GeForce GTX 1050 Ti' } },
+  { vendor: 'NVIDIA', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 2060 (0x00001F08) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x10de', architecture: 'turing', device: '0x1f08', description: 'NVIDIA GeForce RTX 2060' } },
+  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x8086', architecture: 'gen-9', device: '0x3e92', description: 'Intel(R) UHD Graphics 630' } },
+  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x8086', architecture: 'gen-12lp', device: '0x4680', description: 'Intel(R) UHD Graphics 770' } },
+  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x8086', architecture: 'gen-12lp', device: '0x9a49', description: 'Intel(R) Iris(R) Xe Graphics' } },
+  { vendor: 'Intel', renderer: 'ANGLE (Intel, Intel(R) HD Graphics 620 (0x00005916) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x8086', architecture: 'gen-9', device: '0x5916', description: 'Intel(R) HD Graphics 620' } },
+  { vendor: 'AMD', renderer: 'ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x1002', architecture: 'rdna-2', device: '0x73ff', description: 'AMD Radeon RX 6600' } },
+  { vendor: 'AMD', renderer: 'ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x1002', architecture: 'rdna-2', device: '0x1638', description: 'AMD Radeon(TM) Graphics' } },
+  { vendor: 'AMD', renderer: 'ANGLE (AMD, AMD Radeon RX 580 2048SP (0x00006FDF) Direct3D11 vs_5_0 ps_5_0, D3D11)', webgpu: { vendor: '0x1002', architecture: 'gcn-4', device: '0x6fdf', description: 'AMD Radeon RX 580 2048SP' } }
 ];
 
 // ---- 屏幕（分辨率 + DPR 自洽组合）----

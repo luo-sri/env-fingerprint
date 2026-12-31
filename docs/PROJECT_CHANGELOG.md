@@ -1,3 +1,36 @@
+## v3.0.0（2026-12-31 指纹体检、Worker/跨站 iframe 注入、Cookie 迁移、加密备份与批量管理）
+
+> 用户向版本说明见 [RELEASE_NOTES_3.0.0.md](RELEASE_NOTES_3.0.0.md)。
+
+### 1. 指纹引擎 3.0
+- `src/shared/fp-data.js`：`GPU_POOL` 每项新增 `webgpu`（PCI vendor/device ID、微架构、型号）；`src/shared/fp-gen.js` 生成 `webgpu` 与 `locale` 字段，保证 WebGPU 与 WebGL 指向同一块显卡、默认区域等于第一语言。
+- `src/shared/fp-script.js`：
+  - 页面脚本新增 `Intl.NumberFormat/Collator/PluralRules/RelativeTimeFormat/ListFormat/DisplayNames/Segmenter` 默认区域包装；`Screen.prototype.availLeft/availTop/isExtended`、`window.screenX/Y/screenLeft/Top`；Canvas OffscreenCanvas `getImageData`/`convertToBlob` 噪声；WebGL `readPixels`（RGBA/UNSIGNED_BYTE 且 ≤4M 像素）稀疏确定性噪声；WebGPU `GPUAdapter.info`/`requestAdapter` 伪装；媒体设备 `MediaDevices.prototype.enumerateDevices`、`SpeechSynthesis.prototype.getVoices`、`StorageManager.prototype.estimate` 改到原型层并补发 `voiceschanged`；WebRTC 同步改写 `webkitRTCPeerConnection`。
+  - 新增 `buildWorkerInjectionScript(config)`：Worker 专用脚本，覆盖 `WorkerNavigator`（含 `userAgentData`/`connection`）、`Intl`/`Date` 时区、`OffscreenCanvasRenderingContext2D.getImageData`、WebGL/WebGPU 适配器。
+- `src/controller/cdp-client.js`：
+  - 引用 `buildWorkerInjectionScript`；页面会话增加 `Emulation.setTimezoneOverride` 与 `Emulation.setLocaleOverride`（内核级时区/区域，失败不阻断）；页面级 `Target.setAutoAttach` 接管子目标。
+  - 新增 Worker 分支（启动暂停阶段 `Runtime.evaluate(workerScript)` → 放行 → detach）与 OOPIF `iframe` 分支（时区/UA/脚本注册 + 当前文档补执行 + 保持会话）。
+  - 新增 `auditFingerprint(port, profile)`：一次采集 32+ 项（UA、语言、Intl 区域、时区与 Date 偏移/小时、硬件、屏幕与扩展属性、窗口外框、webdriver、插件/MIME、WebGL、WebGPU、Canvas 两次一致性、UA-CH 品牌/高熵值、媒体设备、语音、存储配额、Audio 指纹、WebRTC 候选 IP），Node 端逐项与配置比对，返回 `score/passed/total/checks/mismatches/actual`；WebRTC 候选地址清洗与 `extractRtcIps` 防泄漏判定。
+  - 新增 `getAllCookies/setCookie/clearCookies/clearCache`；`verifyFingerprint` 移除 `Runtime.enable` 调用；`_evalOnPage` 记录页面求值异常。
+- `src/controller/profile-manager.js`：构造时为旧环境补齐缺失的 `webgpu`/`locale` 字段（保留原种子、机器码与已有维度）；`_public` 增加 `webgpu`/`locale`；新增 `duplicate(id)` 与 `importBackupProfiles(list)`（新 ID、名称去重、机器码冲突自动换新种子、清除运行期 `channel`）。
+
+### 2. Cookie 管理与环境备份迁移
+- 新增 `src/controller/cookie-utils.js`：导出兼容 Cookie-Editor 结构的纯数组 JSON（`expirationDate/hostOnly/httpOnly/sameSite/session/storeId` 等）；导入支持数组或 `{cookies:[...]}`，兼容 `expirationDate/expires`、`no_restriction/None`、`session` 等字段；拒绝非法名称/域名/路径/SameSite/过期条目，上限 10MB/10000 条；hostOnly Cookie 通过 `url` 写入、域 Cookie 通过 `.domain` 写入。
+- 新增 `src/controller/backup.js`：`.miragebak` v1 格式；`createBackupPayload` 剔除临时环境、运行期 `channel` 与全部代理密码并清洗字段；`encodeBackup/decodeBackup` 支持明文与口令加密（scrypt N=16384,r=8,p=1 + AES-256-GCM，随机 salt/12B IV/16B tag，AAD 绑定格式；校验 KDF 参数范围防止恶意文件内存/CPU 拒绝服务）；`mergeProxyPool` 按 `scheme|host|port|username` 去重合并且不覆盖已有条目。
+- `main.js` / `preload.js` 新增 IPC：`backup:export`、`backup:import`（仅通过系统保存/打开对话框访问文件）、`profiles:duplicate`、`chrome:fpAudit`、`chrome:cookiesExport`、`chrome:cookiesImport`、`chrome:cookiesClear`；`applyRegionFingerprint` 同步更新 `locale` 并以 `formatToParts` 重算 `tzOffset`。
+- 检测页面板 `src/ui/fp-panel.html`：指纹卡片新增 Audio 指纹、WebGPU 适配器、语言列表、Intl 区域、UA-CH 平台、窗口尺寸、语音列表、媒体设备数量与 WebRTC 本地候选泄漏检测（全部本地执行）。
+
+### 3. 界面体验与安全加固
+- `src/ui/index.html` / `index.js` / `index.css`：
+  - 列表新增「📦 备份 / 迁移」、批量操作栏（勾选/全选当前/取消全选当前/批量启动/批量关闭/导出所选）、卡片备注展示；搜索覆盖名称/分组/备注/机器码/节点/地区与出口 IP。
+  - 详情页新增「环境工具」（复制此环境、导出/导入/清除 Cookie）与「🩺 指纹体检」报告弹窗（评分条、不一致项/已通过项/跳过项）；详情指纹项补充 WebGPU 与 Intl 区域。
+  - 新增 `#backup-modal`（导出全部/仅导出已选/导入、可选口令、含代理池选项、重新生成指纹选项）。
+- 安全：
+  - 新增 `src/controller/panel-guard.js`：检测页面板服务强制 Host 为本机当前端口、`Sec-Fetch-Site` 仅 `same-origin`/`none`、Origin 若存在必须同源；`/probe`、`/egress`、`/favicon` 校验本地代理端口/上游代理属于当前已创建通道白名单（`getFpPanelUrl` 登记）。
+  - 主窗口启用内容安全策略（`script-src 'self'`、`connect-src 'none'` 等）、`sandbox: true`、`webviewTag: false`、禁止 `window.open` 与外部导航、禁止 webview 挂载、拒绝渲染层权限请求。
+  - `src/controller/updater.js`：`normalizeRelease` 保留资产 `digest`（sha256）；新增 `verifyDownloadedAsset/sha256File/normalizeDigest`，`main.js` 在安装版/便携版下载完成后校验大小与 SHA-256，失败即删除更新包并拒绝安装。
+- 测试：新增 `tests/unit/v30.test.js`（15 项）、`tests/integration/test-v30-fingerprint-e2e.js`（无窗口 headless Chrome，41 项断言）、`tests/integration/test-v30-ui-e2e.js`（Electron UI，11 项断言）；更新 `tests/unit/native-chrome.test.js` 静态断言与 `package.json` 脚本。`npm test` 共 **160/160 通过**。
+
 ## v2.9.0（2026-12-30 手动代理六种协议与独立弹窗 / 脱离主程序的常驻任务栏图标守护与目录快捷方式）
 
 > 用户向版本说明见 [RELEASE_NOTES_2.9.0.md](RELEASE_NOTES_2.9.0.md)（遵循 `.github/release-template.md` 与 `scripts/check-release-notes.js` 规范）。

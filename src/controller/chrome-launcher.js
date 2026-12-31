@@ -331,6 +331,7 @@ class ChromeLauncher {
     if (proxyArg) args.push(proxyArg);
 
     if (opts.incognito) args.push('--incognito');
+    if (opts.headless) args.push('--headless=new'); // 仅测试/自动化使用：不创建任何可见窗口，不影响前台办公
 
     // 初始 URL：默认先打开 about:blank，待 CDP autoAttach 注入就绪后再导航到检测页，
     // 彻底避免首个文档在指纹脚本注册前执行（首帧裸奔）。
@@ -344,26 +345,32 @@ class ChromeLauncher {
 
     this.logger.info('启动原生 Chrome（隐藏窗口预置图标后显示，零闪现）', { profileId: profile.id, port, proxyArg: proxyArg || '(直连)', userDataDir: dataRoot });
 
-    // 提前注册图标看护目标（后台 watcher 立即拉起，作为后续新窗口 / favicon 变更的持续保障）
-    try { this.iconManager.addTarget(dataRoot, opts.iconPath); } catch (e) { this.logger.warn('注册图标目标失败', { err: String(e) }); }
+    // 提前注册图标看护目标（后台 watcher 立即拉起，作为后续新窗口 / favicon 变更的持续保障）；headless 测试模式跳过
+    if (!opts.headless) {
+      try { this.iconManager.addTarget(dataRoot, opts.iconPath); } catch (e) { this.logger.warn('注册图标目标失败', { err: String(e) }); }
+    }
 
     let child = null;
     let browserPid = 0;
     const spawnDirect = () => spawn(this.chromePath, args, {
-      detached: false, stdio: 'ignore', windowsHide: false
+      detached: false, stdio: 'ignore', windowsHide: !!opts.headless
     });
 
-    // 优先走「SW_HIDE 隐藏创建 → WM_SETICON → ShowWindow 显示」的确定性零闪现启动器
-    try {
-      const hl = this.iconManager.launchHidden(this.chromePath, args);
-      child = hl.child;
-      hl.browserPidPromise.then((bp) => {
-        if (bp && bp > 0) browserPid = bp;
-      }).catch(() => {});
-      this.logger.info('已使用隐藏窗口启动器拉起 Chrome', { profileId: profile.id, helperPid: child.pid });
-    } catch (e) {
-      this.logger.warn('隐藏窗口启动器不可用，回退直接启动', { err: String(e && e.message || e) });
+    // 优先走「SW_HIDE 隐藏创建 → WM_SETICON → ShowWindow 显示」的确定性零闪现启动器；headless 直接无窗口启动
+    if (opts.headless) {
       child = spawnDirect();
+    } else {
+      try {
+        const hl = this.iconManager.launchHidden(this.chromePath, args);
+        child = hl.child;
+        hl.browserPidPromise.then((bp) => {
+          if (bp && bp > 0) browserPid = bp;
+        }).catch(() => {});
+        this.logger.info('已使用隐藏窗口启动器拉起 Chrome', { profileId: profile.id, helperPid: child.pid });
+      } catch (e) {
+        this.logger.warn('隐藏窗口启动器不可用，回退直接启动', { err: String(e && e.message || e) });
+        child = spawnDirect();
+      }
     }
 
     const instance = {
@@ -376,7 +383,8 @@ class ChromeLauncher {
       browserPid: 0,
       helperPid: child.pid,
       closing: false,
-      exitNotified: false
+      exitNotified: false,
+      headless: !!opts.headless
     };
     this.instances.set(profile.id, instance);
 
@@ -397,7 +405,7 @@ class ChromeLauncher {
         if (t.unref) t.unref();
       }
       try {
-        if (!this.instances.has(profile.id)) this.iconManager.removeTarget(dataRoot);
+        if (!instance.headless) this.iconManager.removeTarget(dataRoot);
       } catch (e) {}
     };
 
@@ -427,7 +435,7 @@ class ChromeLauncher {
       });
     } catch (e) {
       // 启动器可能在拉起 Chrome 前就失败退出：回退直接启动再试一次，保证可用性
-      if (!instance.closing && browserPid === 0 && !instance.exitNotified) {
+      if (!instance.closing && !opts.headless && browserPid === 0 && !instance.exitNotified) {
         this.logger.warn('隐藏窗口启动器未成功拉起 Chrome，回退直接启动', { profileId: profile.id, err: String(e && e.message || e) });
         instance.exitNotified = false; // 重置退出标记交由新进程负责
         try {
@@ -490,7 +498,7 @@ class ChromeLauncher {
     }
     // 兜底：确保同一 user-data-dir 下没有残留 chrome 进程占用目录
     try { killProcessesForUserDataDir(inst.userDataDir, 10000); } catch (e) {}
-    this.iconManager.removeTarget(inst.userDataDir);
+    if (!inst.headless) this.iconManager.removeTarget(inst.userDataDir);
 
     if (inst.ephemeral) {
       const t = setTimeout(() => rmrf(inst.userDataDir), 2000);
@@ -521,7 +529,7 @@ class ChromeLauncher {
         try { execFileSync('taskkill.exe', ['/PID', String(p), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 8000 }); } catch (e) {}
       }
       try { killProcessesForUserDataDir(inst.userDataDir, 10000); } catch (e) {}
-      try { this.iconManager.removeTarget(inst.userDataDir); } catch (e) {}
+      if (!inst.headless) { try { this.iconManager.removeTarget(inst.userDataDir); } catch (e) {} }
       if (inst.ephemeral) {
         const t = setTimeout(() => rmrf(inst.userDataDir), 2000);
         if (t.unref) t.unref();

@@ -129,6 +129,13 @@ function generateFingerprint(seed, chromeVersion, overrides) {
   const gpuRng = makeRng(seed, 'gpu');
   const gpu = pick(gpuRng, DATA.GPU_POOL);
   const unmaskedVendor = `Google Inc. (${gpu.vendor})`;
+  // WebGPU 适配器信息与 WebGL 指向同一块显卡（真实 PCI ID / 微架构），避免 WebGL ↔ WebGPU 交叉校验识破
+  const webgpu = gpu.webgpu ? {
+    vendor: gpu.webgpu.vendor,
+    architecture: gpu.webgpu.architecture,
+    device: gpu.webgpu.device,
+    description: gpu.webgpu.description
+  } : { vendor: '', architecture: '', device: '', description: '' };
 
   const scrRng = makeRng(seed, 'screen');
   const scr = pick(scrRng, DATA.SCREEN_POOL);
@@ -217,6 +224,7 @@ function generateFingerprint(seed, chromeVersion, overrides) {
     uaWow64: false,
     platform: 'Win32',
     vendor: 'Google Inc.',
+    locale: lang.languages[0],
     languages: lang.languages,
     acceptLanguage: lang.header,
     hardwareConcurrency,
@@ -236,6 +244,7 @@ function generateFingerprint(seed, chromeVersion, overrides) {
       unmaskedVendor,
       unmaskedRenderer: gpu.renderer
     },
+    webgpu,
     timezone,
     tzOffset: timezoneOffsetMinutes(timezone),
     geolocation: o.geolocation || null, // {latitude, longitude, accuracy}

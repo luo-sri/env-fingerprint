@@ -1051,19 +1051,122 @@ button { font-family: inherit; }
   function fpInfo() {
     var rows = [];
     var ua = navigator.userAgent || '';
+    var intlLocale = '';
+    try { intlLocale = Intl.DateTimeFormat().resolvedOptions().locale || ''; } catch (e) {}
+    var uaData = navigator.userAgentData || null;
+    var uaCh = uaData ? (String(uaData.platform || '') + ' · ' + (uaData.brands || []).map(function (b) { return b.brand + ' ' + b.version; }).join(' / ')) : '未提供';
+    var langs = (navigator.languages && navigator.languages.length) ? Array.prototype.join.call(navigator.languages, ', ') : (navigator.language || '未知');
     rows.push(rowHtml('UA', '<span class="ua" title="' + esc(ua) + '">' + esc(ua) + '</span>', '', 'row-top'));
     rows.push(rowHtml('Canvas 指纹', '<span class="hl">' + esc(canvasFingerprint()) + '</span>'));
+    rows.push(rowHtml('Audio 指纹', '<span id="fp-audio" class="skel" style="display:inline-block;width:64px"></span>'));
     var wg = webglInfo();
     rows.push(rowHtml('WebGL 厂商', esc(wg.vendor || '未知')));
     rows.push(rowHtml('WebGL 渲染器', esc(wg.renderer || '未知')));
+    rows.push(rowHtml('WebGPU 适配器', '<span id="fp-webgpu" class="skel" style="display:inline-block;width:90px"></span>'));
+    rows.push(rowHtml('语言', esc(langs)));
+    rows.push(rowHtml('Intl 区域', esc(intlLocale || '未知')));
+    rows.push(rowHtml('UA-CH 平台', esc(uaCh)));
+    rows.push(rowHtml('窗口', esc(window.innerWidth + '×' + window.innerHeight + ' / 外框 ' + window.outerWidth + '×' + window.outerHeight)));
     rows.push(rowHtml('插件数量', esc(navigator.plugins ? navigator.plugins.length : 0)));
     rows.push(rowHtml('webdriver', navigator.webdriver === false
       ? '<span class="st-ok">false ✓</span>'
       : '<span class="st-warn">⚠ ' + esc(navigator.webdriver) + '</span>'));
     rows.push(rowHtml('MIME 类型数', esc(navigator.mimeTypes ? navigator.mimeTypes.length : 0)));
+    rows.push(rowHtml('语音列表', '<span id="fp-voices">—</span>'));
+    rows.push(rowHtml('媒体设备', '<span id="fp-media" class="skel" style="display:inline-block;width:64px"></span>'));
+    rows.push(rowHtml('WebRTC 泄漏', '<span id="fp-rtc" class="skel" style="display:inline-block;width:80px"></span>'));
     rows.push(rowHtml('DoNotTrack', esc(navigator.doNotTrack == null ? '未设置' : navigator.doNotTrack)));
     var box = el('fp-card');
     if (box) box.innerHTML = rows.join('');
+    runFpExtras();
+  }
+
+  function setFpVal(id, html, title) {
+    var n = el(id);
+    if (!n) return;
+    n.className = '';
+    n.removeAttribute('style');
+    n.innerHTML = html;
+    if (title) n.title = title;
+  }
+  function fpHash(s) {
+    var h = 2166136261 >>> 0; s = String(s);
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16);
+  }
+  // v3.0：更多指纹一致性探测（全部本地执行，不发起外部请求，不阻塞首屏）
+  function runFpExtras() {
+    // 语音列表数量
+    try {
+      var vn = speechSynthesis && speechSynthesis.getVoices ? speechSynthesis.getVoices().length : -1;
+      var ve = el('fp-voices'); if (ve) ve.textContent = vn < 0 ? '不可用' : (vn + ' 个');
+    } catch (e) {}
+    // 媒体设备数量（需安全上下文；127.0.0.1 检测页满足）
+    try {
+      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        navigator.mediaDevices.enumerateDevices().then(function (ds) {
+          setFpVal('fp-media', esc(ds.length + ' 个'));
+        }, function () { setFpVal('fp-media', '不可读'); });
+      } else setFpVal('fp-media', '不可用');
+    } catch (e) { setFpVal('fp-media', '不可读'); }
+    // WebGPU 适配器信息（若浏览器/显卡支持）
+    try {
+      if (navigator.gpu && navigator.gpu.requestAdapter) {
+        Promise.race([
+          navigator.gpu.requestAdapter(),
+          new Promise(function (r) { setTimeout(function () { r(null); }, 1600); })
+        ]).then(function (ad) {
+          if (!ad) { setFpVal('fp-webgpu', '不可用'); return; }
+          return Promise.resolve(ad.info || (ad.requestAdapterInfo ? ad.requestAdapterInfo() : null)).then(function (inf) {
+            if (!inf) { setFpVal('fp-webgpu', '已启用（无详情）'); return; }
+            var txt = (inf.description || '未知') + ' · ' + (inf.vendor || '') + ' / ' + (inf.architecture || '');
+            setFpVal('fp-webgpu', esc(txt), txt);
+          });
+        }).catch(function () { setFpVal('fp-webgpu', '不可读'); });
+      } else setFpVal('fp-webgpu', '不可用');
+    } catch (e) { setFpVal('fp-webgpu', '不可读'); }
+    // Audio 指纹（OfflineAudioContext，含注入噪声时同身份稳定）
+    try {
+      var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (!OAC) setFpVal('fp-audio', '不可用');
+      else {
+        var ac = new OAC(1, 4096, 44100);
+        var osc = ac.createOscillator();
+        osc.type = 'triangle'; osc.frequency.value = 10000;
+        var comp = ac.createDynamicsCompressor();
+        osc.connect(comp); comp.connect(ac.destination); osc.start(0);
+        ac.startRendering().then(function (buf) {
+          var d = buf.getChannelData(0); var acc = 0;
+          for (var i = 4000; i < 4096; i++) acc += Math.abs(d[i]);
+          setFpVal('fp-audio', '<span class="hl">' + esc(fpHash(acc.toFixed(8))) + '</span>');
+        }, function () { setFpVal('fp-audio', '读取失败'); });
+      }
+    } catch (e) { setFpVal('fp-audio', '读取失败'); }
+    // WebRTC 本地候选检查（不配置 STUN，仅检查 host 候选是否暴露原始 IP / 未走 mDNS 混淆）
+    try {
+      if (!window.RTCPeerConnection) { setFpVal('fp-rtc', '不可用'); }
+      else {
+        var pc = new RTCPeerConnection({ iceServers: [] });
+        var cands = [];
+        pc.createDataChannel('fp');
+        pc.onicecandidate = function (ev) { if (ev && ev.candidate && ev.candidate.candidate) cands.push(ev.candidate.candidate); };
+        pc.createOffer().then(function (offer) { return pc.setLocalDescription(offer); }).then(function () {
+          setTimeout(function () {
+            try { pc.close(); } catch (e2) {}
+            var raw = [];
+            cands.forEach(function (c) {
+              var m = String(c).match(/(?:\d{1,3}\.){3}\d{1,3}/g) || [];
+              m.forEach(function (ip) { if (ip !== '0.0.0.0' && ip !== '127.0.0.1' && raw.indexOf(ip) < 0) raw.push(ip); });
+            });
+            if (raw.length) {
+              setFpVal('fp-rtc', '<span class="st-warn">⚠ 发现 IP 候选：' + esc(raw.join(', ')) + '</span>', 'WebRTC host 候选暴露了原始 IP');
+            } else {
+              setFpVal('fp-rtc', '<span class="st-ok">✓ 未发现 IP 泄漏（候选 ' + cands.length + ' 条）</span>');
+            }
+          }, 900);
+        }, function () { setFpVal('fp-rtc', '检测失败'); });
+      }
+    } catch (e) { setFpVal('fp-rtc', '检测失败'); }
   }
 
   /* ==================== 探测策略 ==================== */

@@ -25,6 +25,8 @@ let renderScheduled = false;
 let closeAskOpen = false;
 let activeNodeModalId = null;
 let currentUiLanguage = 'zh-CN';
+const selectedIds = new Set(); // v3.0 批量操作勾选的环境
+let lastFilteredIds = [];      // 当前搜索过滤后的环境 ID（供全选当前/批量导出使用）
 
 function uiLang() {
   const s = (appSettings && (appSettings.uiLanguage || appSettings.defaultLanguage)) || 'zh-CN';
@@ -946,22 +948,62 @@ async function init() {
   // 返回
   $('#btn-back').addEventListener('click', () => { showView('list'); renderList(); });
 
-  // 指纹检测中心（主动检测运行中实例的指纹注入效果）
+  // 指纹体检（v3.0：chrome:fpAudit 30+ 项一致性比对）
   $('#btn-fpcheck').addEventListener('click', async () => {
     if (!selectedProfileId) { toast('\u65e0\u5f53\u524d\u73af\u5883', 'err'); return; }
     if (!runningProfiles.has(selectedProfileId)) { toast('\u8be5\u73af\u5883\u672a\u542f\u52a8\uff0c\u8bf7\u5148\u542f\u52a8 Chrome', 'err'); return; }
     const btn = $('#btn-fpcheck');
-    btn.textContent = '\u68c0\u6d4b\u4e2d\u2026';
+    btn.textContent = '体检中…';
     btn.disabled = true;
     try {
-      const r = await api.invoke('chrome:fpcheck', selectedProfileId);
-      showFpCheckResult(r);
+      const r = await api.invoke('chrome:fpAudit', selectedProfileId);
+      showFpAuditResult(r);
     } catch (e) {
       toast('\u68c0\u6d4b\u5f02\u5e38: ' + e, 'err');
     }
-    btn.textContent = '\ud83d\udd0d \u6307\u7eb9\u68c0\u6d4b';
+    btn.textContent = '🩺 指纹体检';
     btn.disabled = false;
   });
+
+  // v3.0 环境工具：复制环境 / Cookie 导出导入清除
+  $('#btn-detail-duplicate').addEventListener('click', () => duplicateSelectedProfile(selectedProfileId));
+  $('#btn-cookies-export').addEventListener('click', () => exportCookiesFor(selectedProfileId));
+  $('#btn-cookies-import').addEventListener('click', () => importCookiesFor(selectedProfileId));
+  $('#btn-cookies-clear').addEventListener('click', () => clearCookiesFor(selectedProfileId));
+
+  // v3.0 批量操作栏
+  $('#btn-batch-select-all').addEventListener('click', () => {
+    const list = lastFilteredIds.slice();
+    if (!list.length) return;
+    const allSelected = list.every(id => selectedIds.has(id));
+    if (allSelected) list.forEach(id => selectedIds.delete(id));
+    else list.forEach(id => selectedIds.add(id));
+    renderList();
+  });
+  $('#btn-batch-clear').addEventListener('click', () => { selectedIds.clear(); renderList(); });
+  $('#btn-batch-launch').addEventListener('click', async () => {
+    const btn = $('#btn-batch-launch');
+    if (btn) btn.disabled = true;
+    await batchLaunchSelected();
+    updateBatchBar();
+  });
+  $('#btn-batch-close').addEventListener('click', async () => {
+    const btn = $('#btn-batch-close');
+    if (btn) btn.disabled = true;
+    await batchCloseSelected();
+    updateBatchBar();
+  });
+  $('#btn-batch-export').addEventListener('click', () => openBackupModal());
+
+  // v3.0 备份 / 迁移弹窗
+  $('#btn-backup').addEventListener('click', () => openBackupModal());
+  $('#btn-backup-close').addEventListener('click', closeBackupModal);
+  $('#btn-backup-cancel').addEventListener('click', closeBackupModal);
+  const backupOverlay = $('#backup-modal') && $('#backup-modal').querySelector('.modal-overlay');
+  if (backupOverlay) backupOverlay.addEventListener('click', closeBackupModal);
+  $('#btn-backup-export-all').addEventListener('click', () => doBackupExport(false));
+  $('#btn-backup-export-selected').addEventListener('click', () => doBackupExport(true));
+  $('#btn-backup-import').addEventListener('click', () => doBackupImport());
 
   // 更换代理弹窗已合并进统一「换IP / 选节点」弹窗（v2.6 需求9），旧按钮/事件不再绑定
 
@@ -1304,22 +1346,67 @@ async function checkOneProxy(id, silent) {
   }
 }
 
+function profileSearchText(p) {
+  const fp = p.fingerprint || {};
+  const px = p.proxy || {};
+  const st = proxyStatus[p.id] || {};
+  const ch = px.channel || {};
+  const parts = [
+    p.name, p.group, p.note, p.machineId, p.id,
+    fp.timezone, fp.locale, (fp.languages || []).join(' '), fp.userAgent, fp.uaFullVersion,
+    fp.webgpu && fp.webgpu.description, fp.webgl && fp.webgl.unmaskedRenderer,
+    px.mode, px.fixed && px.fixed.host, px.fixed && px.fixed.port,
+    st.egressIp, st.node, st.region, st.localIp, st.detail,
+    ch.node, ch.region, ch.egressIp
+  ];
+  (px.pool || []).forEach(e => { if (e) parts.push(e.name, e.host, e.node, e.region, e.source); });
+  return parts.map(v => String(v == null ? '' : v)).join(' ').toLowerCase();
+}
+
+function updateBatchBar(filtered) {
+  const bar = $('#batch-bar');
+  if (!bar) return;
+  const list = Array.isArray(filtered) ? filtered : lastFilteredIds.map(id => profileList.find(p => p.id === id)).filter(Boolean);
+  const n = selectedIds.size;
+  bar.classList.toggle('hidden', profileList.length === 0);
+  const cnt = $('#batch-count');
+  if (cnt) cnt.textContent = '已选 ' + n + ' / ' + profileList.length + ' 个环境';
+  const allSelected = list.length > 0 && list.every(p => p && selectedIds.has(p.id));
+  const selAll = $('#btn-batch-select-all');
+  if (selAll) {
+    selAll.textContent = allSelected ? '取消全选当前' : '全选当前';
+    selAll.disabled = list.length === 0;
+  }
+  const selRunning = [...selectedIds].filter(id => runningProfiles.has(id)).length;
+  const selNotRunning = [...selectedIds].filter(id => !runningProfiles.has(id)).length;
+  const lb = $('#btn-batch-launch'); if (lb) lb.disabled = selNotRunning === 0;
+  const cb = $('#btn-batch-close'); if (cb) cb.disabled = selRunning === 0;
+  const eb = $('#btn-batch-export'); if (eb) eb.disabled = n === 0;
+  const cl = $('#btn-batch-clear'); if (cl) cl.disabled = n === 0;
+}
+
 function renderList() {
   const container = $('#profile-list');
   if (!container) return;
-  const keyword = ($('#search-input') || {}).value || '';
-  const filtered = keyword ? profileList.filter(p => p.name.toLowerCase().includes(keyword.toLowerCase())) : profileList;
+  const keyword = String(($('#search-input') || {}).value || '').trim().toLowerCase();
+  const filtered = keyword ? profileList.filter(p => profileSearchText(p).includes(keyword)) : profileList.slice();
+  lastFilteredIds = filtered.map(p => p.id);
+  // 清理已不存在的选择项
+  for (const id of [...selectedIds]) if (!profileList.some(p => p.id === id)) selectedIds.delete(id);
 
   container.innerHTML = '';
+  updateBatchBar(filtered);
   if (!filtered.length) {
-    container.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-dim)">\u6682\u65e0\u73af\u5883\uff0c\u70b9\u51fb\u300c+ \u65b0\u5efa\u73af\u5883\u300d\u521b\u5efa</div>';
+    container.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-dim)">' +
+      (keyword ? '没有匹配「' + esc(keyword) + '」的环境，试试名称 / 分组 / 备注 / 机器码 / 节点 / IP' : '\u6682\u65e0\u73af\u5883\uff0c\u70b9\u51fb\u300c+ \u65b0\u5efa\u73af\u5883\u300d\u521b\u5efa') + '</div>';
     return;
   }
 
   for (const p of filtered) {
     const isRunning = runningProfiles.has(p.id);
+    const isSelected = selectedIds.has(p.id);
     const card = document.createElement('div');
-    card.className = 'profile-card' + (isRunning ? ' running' : '');
+    card.className = 'profile-card' + (isRunning ? ' running' : '') + (isSelected ? ' selected' : '');
     const uaRaw = (p.fingerprint && p.fingerprint.userAgent) || '';
     const uaPart = uaRaw.includes('Chrome/') ? 'Chrome/' + uaRaw.split('Chrome/')[1].split(' ')[0] : (uaRaw ? short(uaRaw, 24) : 'N/A');
     const tz = (p.fingerprint && p.fingerprint.timezone) ? tzToCn(p.fingerprint.timezone) : 'N/A';
@@ -1330,12 +1417,15 @@ function renderList() {
     const egressIp = (stForIp && stForIp.egressIp) || (proxyInfo.channel && proxyInfo.channel.egressIp) || '';
     const egressDisplay = p.proxy && p.proxy.mode === 'none' ? '—（直连）' : (egressIp || '待检测');
     const groupTag = p.group ? '<span style="font-size:10px;color:var(--accent);margin-left:6px">[' + esc(p.group) + ']</span>' : '';
+    const noteHtml = p.note ? '<div class="pc-note" title="' + esc(p.note) + '">备注：' + esc(p.note) + '</div>' : '';
 
     card.innerHTML =
       '<div class="pc-header">' +
+        '<input type="checkbox" class="pc-check" data-check-id="' + p.id + '"' + (isSelected ? ' checked' : '') + ' title="勾选后可批量启动 / 关闭 / 导出">' +
         '<span class="pc-name">' + esc(p.name) + groupTag + '</span>' +
         '<span class="pc-status ' + (isRunning ? '' : 'offline') + '">' + (isRunning ? '\u25cf \u8fd0\u884c\u4e2d' : '\u25cb \u79bb\u7ebf') + '</span>' +
       '</div>' +
+      noteHtml +
       '<div class="pc-meta">' +
         '<div><span class="label">\u673a\u5668\u7801</span><span class="value">' + esc(short(p.machineId, 24)) + '</span></div>' +
         '<div><span class="label">\u65f6\u533a</span><span class="value">' + esc(tz) + '</span></div>' +
@@ -1351,8 +1441,15 @@ function renderList() {
         '<button class="pc-btn danger" data-action="delete" data-id="' + p.id + '">\u2715 \u5220\u9664</button>' +
       '</div>';
 
+    const check = card.querySelector('.pc-check');
+    if (check) check.addEventListener('click', (e) => e.stopPropagation());
+    if (check) check.addEventListener('change', () => {
+      if (check.checked) selectedIds.add(p.id); else selectedIds.delete(p.id);
+      card.classList.toggle('selected', check.checked);
+      updateBatchBar(filtered);
+    });
     card.addEventListener('click', (e) => {
-      if (e.target.closest('.pc-btn')) return;
+      if (e.target.closest('.pc-btn') || e.target.closest('.pc-check')) return;
       selectedProfileId = p.id;
       renderDetail(p);
     });
@@ -1828,6 +1925,8 @@ function renderDetail(profile) {
     ['\u5185\u5b58', (fp.deviceMemory || '?') + ' GB'],
     ['\u5c4f\u5e55', (fp.screen ? fp.screen.width + '\u00d7' + fp.screen.height : 'N/A')],
     ['GPU', short(fp.webgl ? fp.webgl.unmaskedRenderer : '', 30)],
+    ['GPU (WebGPU)', short((fp.webgpu && fp.webgpu.description) || 'N/A', 30)],
+    ['Intl \u533a\u57df', fp.locale || (fp.languages && fp.languages[0]) || 'N/A'],
     ['DPR', fp.screen ? fp.screen.dpr : 'N/A'],
     ['\u4ee3\u7406', proxyDisplay],
     ['\u521b\u5efa', new Date(profile.createdAt).toLocaleDateString()]
@@ -1994,6 +2093,7 @@ async function confirmFallback() {
 
 // ---- 核实弹窗 ----
 function showVerifyResult(result, profile) {
+  const titleEl = $('#verify-title'); if (titleEl) titleEl.textContent = '环境切换核实';
   const body = $('#verify-body');
   const v = result.verifyDetails;
   if (!v) {
@@ -2019,6 +2119,7 @@ function showVerifyResult(result, profile) {
 
 // ---- 指纹检测中心结果（v2.2.5，主动检测）----
 function showFpCheckResult(r) {
+  const titleEl = $('#verify-title'); if (titleEl) titleEl.textContent = '指纹检测结果';
   const body = $('#verify-body');
   if (!r.ok) {
     body.innerHTML = '<div class="verify-row"><span class="v-label">\u72b6\u6001</span><span class="v-fail">\u2717 ' + esc(r.error || '\u68c0\u6d4b\u5931\u8d25') + '</span></div>';
@@ -2045,6 +2146,229 @@ function showFpCheckResult(r) {
     body.innerHTML = html;
   }
   $('#verify-modal').classList.remove('hidden');
+}
+
+// ---- v3.0 指纹体检报告（30+ 项逐项比对）----
+function showFpAuditResult(r) {
+  const titleEl = $('#verify-title'); if (titleEl) titleEl.textContent = '指纹体检报告';
+  const body = $('#verify-body');
+  if (!body) return;
+  if (!r || !r.ok) {
+    body.innerHTML = '<div class="audit-item fail"><span class="audit-dot">✗</span><span class="audit-key">体检失败</span><span class="audit-vals">' + esc((r && r.error) || '未知错误') + '</span></div>';
+    $('#verify-modal').classList.remove('hidden');
+    return;
+  }
+  const checks = Array.isArray(r.checks) ? r.checks : [];
+  const failed = checks.filter(c => !c.ok && !c.skipped);
+  const skipped = checks.filter(c => c.skipped);
+  const passed = checks.filter(c => c.ok && !c.skipped);
+  const scoreCls = r.score >= 90 ? '' : (r.score >= 75 ? 'warn' : 'fail');
+  const groupHtml = (title, list, cls) => {
+    if (!list.length) return '';
+    return '<div class="audit-group-title">' + title + '（' + list.length + '）</div>' + list.map(c => {
+      const exp = c.expected == null ? '' : String(c.expected);
+      const act = c.actual == null ? '' : String(c.actual);
+      const dot = cls === 'ok' ? '✓' : (cls === 'fail' ? '✗' : '–');
+      return '<div class="audit-item ' + cls + '" title="期望：' + esc(exp) + '&#10;实际：' + esc(act) + '">' +
+        '<span class="audit-dot">' + dot + '</span>' +
+        '<span class="audit-key">' + esc(c.label || c.key) + '</span>' +
+        '<span class="audit-vals">期望 <b>' + esc(short(exp, 70)) + '</b> · 实际 <b>' + esc(short(act, 90)) + '</b></span>' +
+        '</div>';
+    }).join('');
+  };
+  let html = '<div class="audit-summary">' +
+    '<div class="audit-score ' + scoreCls + '">' + r.score + '<span style="font-size:13px"> 分</span></div>' +
+    '<div class="audit-meta">' +
+      '<div class="audit-meta-title">' + esc(r.name || '当前环境') + ' · ' + (r.passed || 0) + ' / ' + (r.total || 0) + ' 项通过</div>' +
+      '<div class="audit-meta-sub">' + (failed.length ? ('发现 ' + failed.length + ' 项不一致：' + esc(failed.map(c => c.label || c.key).join('、'))) : '全部关键指纹项与环境配置一致') +
+        (skipped.length ? ('；' + skipped.length + ' 项因当前环境不支持而跳过') : '') + '</div>' +
+      '<div class="audit-bar"><i style="width:' + Math.max(0, Math.min(100, r.score || 0)) + '%"></i></div>' +
+    '</div>' +
+  '</div>';
+  html += groupHtml('不一致项', failed, 'fail');
+  html += groupHtml('已通过项', passed, 'ok');
+  html += groupHtml('跳过项', skipped, 'skip');
+  body.innerHTML = html;
+  $('#verify-modal').classList.remove('hidden');
+}
+
+// ---- v3.0 批量操作 ----
+async function batchLaunchSelected() {
+  const ids = [...selectedIds].filter(id => !runningProfiles.has(id));
+  if (!ids.length) { toast('所选环境均已在运行或未选择', 'err'); return; }
+  let ok = 0, fail = 0; const errs = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const p = profileList.find(x => x.id === id);
+    if (!p) continue;
+    toast('批量启动 (' + (i + 1) + '/' + ids.length + ')：' + short(p.name, 16) + '…');
+    try {
+      const r = await api.invoke('chrome:launch', id);
+      if (r && r.ok) {
+        ok++;
+        runningProfiles.add(id);
+        if (r.profile) { const idx = profileList.findIndex(x => x.id === id); if (idx >= 0) profileList[idx] = r.profile; }
+        if (r.egressIp) {
+          proxyStatus[id] = {
+            mode: (r.activeProxy && r.activeProxy.mode) || 'pool', usable: true, egressIp: r.egressIp,
+            localIp: r.localIp || '', node: (r.activeProxy && r.activeProxy.node) || '',
+            region: (r.activeProxy && r.activeProxy.region) || '', detail: null
+          };
+        }
+      } else {
+        fail++;
+        errs.push(p.name + '：' + ((r && r.error) || '启动失败'));
+      }
+    } catch (e) { fail++; errs.push(p.name + '：' + String(e)); }
+    updateBatchBar();
+  }
+  renderList();
+  toast('批量启动完成：成功 ' + ok + ' 个' + (fail ? ('，失败 ' + fail + ' 个（' + short(errs[0] || '', 40) + '）') : ''), fail ? 'err' : 'ok');
+}
+
+async function batchCloseSelected() {
+  const ids = [...selectedIds].filter(id => runningProfiles.has(id));
+  if (!ids.length) { toast('所选环境中没有正在运行的环境', 'err'); return; }
+  let ok = 0;
+  for (let i = 0; i < ids.length; i++) {
+    try { await api.invoke('chrome:close', ids[i]); ok++; } catch (e) {}
+    runningProfiles.delete(ids[i]);
+  }
+  renderList();
+  if (selectedProfileId) { const p = profileList.find(x => x.id === selectedProfileId); if (p) renderDetail(p); }
+  toast('已关闭 ' + ok + ' 个运行中的环境', 'ok');
+}
+
+// ---- v3.0 备份与迁移 ----
+function setBackupResult(msg, cls) {
+  const el = $('#backup-result');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.className = 'backup-result' + (cls ? ' ' + cls : '');
+}
+function refreshBackupModal() {
+  const n = selectedIds.size;
+  const selBtn = $('#btn-backup-export-selected');
+  if (selBtn) {
+    selBtn.disabled = n === 0;
+    selBtn.textContent = n ? ('仅导出已选环境 (' + n + ')') : '仅导出已选环境';
+  }
+}
+function openBackupModal() {
+  setBackupResult('');
+  refreshBackupModal();
+  $('#backup-modal').classList.remove('hidden');
+}
+function closeBackupModal() { $('#backup-modal').classList.add('hidden'); }
+
+async function doBackupExport(onlySelected) {
+  const password = String(($('#backup-password') || {}).value || '');
+  const includeProxyPool = !!($('#backup-include-pool') && $('#backup-include-pool').checked);
+  const profileIds = onlySelected ? [...selectedIds] : undefined;
+  if (onlySelected && (!profileIds || !profileIds.length)) { setBackupResult('请先勾选要导出的环境', 'err'); return; }
+  const btns = [$('#btn-backup-export-all'), $('#btn-backup-export-selected')];
+  btns.forEach(b => { if (b) b.disabled = true; });
+  setBackupResult('正在生成备份并等待选择保存位置…');
+  try {
+    const r = await api.invoke('backup:export', { password, includeProxyPool, profileIds });
+    if (r && r.canceled) { setBackupResult('已取消导出'); return; }
+    if (r && r.ok) {
+      setBackupResult('✓ 已导出 ' + r.count + ' 个环境' + (r.proxyPoolCount ? ('、代理池 ' + r.proxyPoolCount + ' 条') : '') +
+        (r.encrypted ? '（已加密）' : '（未加密，请妥善保管）') + '\n保存位置：' + r.path, 'ok');
+      toast('已导出 ' + r.count + ' 个环境备份', 'ok');
+    } else {
+      setBackupResult('✗ 导出失败：' + ((r && r.error) || '未知错误'), 'err');
+    }
+  } catch (e) { setBackupResult('✗ 导出异常：' + String(e), 'err'); }
+  refreshBackupModal();
+}
+
+async function doBackupImport() {
+  const password = String(($('#backup-password') || {}).value || '');
+  const regenerate = !!($('#backup-regenerate') && $('#backup-regenerate').checked);
+  const btn = $('#btn-backup-import');
+  if (btn) { btn.disabled = true; btn.textContent = '选择文件并导入…'; }
+  setBackupResult('请选择 .miragebak 备份文件…');
+  try {
+    const r = await api.invoke('backup:import', { password, regenerate });
+    if (r && r.canceled) { setBackupResult('已取消导入'); }
+    else if (r && r.ok) {
+      setBackupResult('✓ 已导入 ' + r.imported + ' 个新环境' + (r.proxyAdded ? ('，新增代理池 ' + r.proxyAdded + ' 条') : '') + '\n提示：为保护凭据，备份不包含代理密码。若环境使用需认证的手动代理，请选中环境后在「设置 → 常规 → 手动代理」重新填写密码并应用。', 'ok');
+      toast('已导入 ' + r.imported + ' 个环境', 'ok');
+      selectedIds.clear();
+      await loadProfiles();
+      // 若当前正在查看详情，刷新环境可能已变化
+      renderList();
+    } else {
+      setBackupResult('✗ 导入失败：' + ((r && r.error) || '未知错误') + (r && r.needPassword ? '（请输入正确的备份口令）' : ''), 'err');
+      if (r && r.needPassword) { const pw = $('#backup-password'); if (pw) pw.focus(); }
+    }
+  } catch (e) { setBackupResult('✗ 导入异常：' + String(e), 'err'); }
+  if (btn) { btn.disabled = false; btn.textContent = '选择备份文件并导入'; }
+}
+
+// ---- v3.0 环境工具：复制环境 / Cookie 管理 ----
+async function duplicateSelectedProfile(id) {
+  if (!id) { toast('无当前环境', 'err'); return; }
+  const btn = $('#btn-detail-duplicate');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api.invoke('profiles:duplicate', id);
+    if (r && r.ok && r.profile) {
+      toast('已复制为「' + r.profile.name + '」，新环境使用全新机器码', 'ok');
+      await loadProfiles();
+      const cur = profileList.find(x => x.id === id);
+      if (cur && selectedProfileId === id) renderDetail(cur);
+    } else {
+      toast('复制失败：' + ((r && r.error) || '未知错误'), 'err');
+    }
+  } catch (e) { toast('复制异常：' + String(e), 'err'); }
+  if (btn) btn.disabled = false;
+}
+
+async function exportCookiesFor(id) {
+  if (!id) { toast('无当前环境', 'err'); return; }
+  if (!runningProfiles.has(id)) { toast('请先启动该环境，再导出 Cookie', 'err'); return; }
+  const btn = $('#btn-cookies-export');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api.invoke('chrome:cookiesExport', id);
+    if (r && r.canceled) return;
+    if (r && r.ok) {
+      if (r.count) toast('✓ 已导出 ' + r.count + ' 条 Cookie', 'ok');
+      else toast(r.message || '当前环境没有 Cookie 可导出');
+    } else toast('导出失败：' + ((r && r.error) || '未知错误'), 'err');
+  } catch (e) { toast('导出异常：' + String(e), 'err'); }
+  if (btn) btn.disabled = false;
+}
+
+async function importCookiesFor(id) {
+  if (!id) { toast('无当前环境', 'err'); return; }
+  if (!runningProfiles.has(id)) { toast('请先启动该环境，再导入 Cookie', 'err'); return; }
+  const btn = $('#btn-cookies-import');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api.invoke('chrome:cookiesImport', id);
+    if (r && r.canceled) return;
+    if (r && r.ok) {
+      toast('✓ Cookie 导入完成：成功 ' + r.imported + ' / ' + r.total + ' 条' + (r.failed ? ('，失败 ' + r.failed + ' 条') : ''), r.failed ? 'err' : 'ok');
+      if (r.errors && r.errors.length) setTimeout(() => toast('部分失败：' + short(r.errors[0], 60), 'err'), 900);
+    } else toast('导入失败：' + ((r && r.error) || '未知错误') + (r && r.errors && r.errors[0] ? '（' + short(r.errors[0], 50) + '）' : ''), 'err');
+  } catch (e) { toast('导入异常：' + String(e), 'err'); }
+  if (btn) btn.disabled = false;
+}
+
+function clearCookiesFor(id) {
+  if (!id) { toast('无当前环境', 'err'); return; }
+  if (!runningProfiles.has(id)) { toast('请先启动该环境，再清除 Cookie', 'err'); return; }
+  const p = profileList.find(x => x.id === id);
+  showConfirm('清除 Cookie', '确定要清除「' + ((p && p.name) || '当前环境') + '」的全部 Cookie 吗？清除后已登录的网站需要重新登录。', async () => {
+    try {
+      const r = await api.invoke('chrome:cookiesClear', id);
+      if (r && r.ok) toast('✓ 已清除当前环境全部 Cookie', 'ok');
+      else toast('清除失败：' + ((r && r.error) || '未知错误'), 'err');
+    } catch (e) { toast('清除异常：' + String(e), 'err'); }
+  }, '清除 Cookie');
 }
 
 // ---- 设置 ----

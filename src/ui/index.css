@@ -540,3 +540,53 @@ body[data-theme="auto"] #btn-theme .ic-monitor { display: block; }
 @media (max-width: 680px) { #manual-proxy-modal .mp-grid { grid-template-columns: 1fr; } }
 .pool-edit-form .pe-scheme { width: 96px; }
 .pool-item.pool-item-highlight { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--bg-card); }
+
+/* ========== v3.0 批量管理 / 备份 / 环境工具 / 指纹体检 ========== */
+.batch-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--accent-soft); border: 1px solid var(--border-strong);
+  border-radius: 10px; padding: 9px 12px; margin-bottom: 14px;
+}
+.batch-count { font-size: 12px; font-weight: 700; color: var(--accent); margin-right: 4px; }
+.pc-check { width: 15px; height: 15px; margin: 0 8px 0 0; flex-shrink: 0; cursor: pointer; accent-color: var(--accent); }
+.pc-head-left { display: flex; align-items: center; min-width: 0; flex: 1; }
+.pc-note { font-size: 11px; color: var(--text-dim); margin: -6px 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow); }
+.tools-panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; padding: 14px 18px; box-shadow: var(--shadow); }
+.tools-title { font-size: 12px; font-weight: 700; color: var(--text-dim); letter-spacing: 0.4px; margin-bottom: 10px; }
+.tools-sub { font-weight: 400; margin-left: 6px; opacity: 0.8; }
+.tools-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.tools-hint { font-size: 11px; color: var(--text-dim); line-height: 1.7; margin-top: 9px; }
+.backup-tip { font-size: 12px; color: var(--text-dim); line-height: 1.75; margin-bottom: 12px; }
+.backup-section { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 10px; }
+.backup-section-title { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 9px; }
+.backup-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer; margin: 4px 0 8px; }
+.backup-check input { width: auto; accent-color: var(--accent); }
+.backup-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.backup-result { font-size: 12px; line-height: 1.7; margin-top: 10px; word-break: break-all; }
+.backup-result.ok { color: var(--ok); }
+.backup-result.err { color: var(--danger); }
+.audit-summary { display: flex; align-items: center; gap: 14px; padding: 4px 0 12px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.audit-score { font-size: 30px; font-weight: 800; color: var(--ok); line-height: 1; }
+.audit-score.warn { color: var(--warn); }
+.audit-score.fail { color: var(--danger); }
+.audit-meta { flex: 1; min-width: 0; }
+.audit-meta-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.audit-meta-sub { font-size: 11.5px; color: var(--text-dim); margin-top: 3px; line-height: 1.5; }
+.audit-bar { height: 6px; border-radius: 4px; background: var(--bg-hover); overflow: hidden; margin-top: 6px; }
+.audit-bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #22c55e); border-radius: 4px; }
+.audit-group-title { font-size: 11px; font-weight: 700; color: var(--text-dim); margin: 10px 0 4px; letter-spacing: 0.3px; }
+.audit-item { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--border); font-size: 11.5px; line-height: 1.5; }
+.audit-item:last-child { border-bottom: none; }
+.audit-dot { flex-shrink: 0; width: 16px; text-align: center; }
+.audit-item.ok .audit-dot { color: var(--ok); }
+.audit-item.fail .audit-dot { color: var(--danger); }
+.audit-item.skip .audit-dot { color: var(--text-dim); }
+.audit-key { flex: 0 0 96px; color: var(--text); font-weight: 600; }
+.audit-vals { flex: 1; min-width: 0; color: var(--text-dim); word-break: break-all; }
+.audit-item.fail .audit-vals { color: var(--danger); }
+.audit-vals b { color: var(--text); font-weight: 600; }
+.modal-small { width: min(92vw, 560px); max-width: min(92vw, 560px); }
+#verify-modal .modal-content { width: min(94vw, 640px); max-width: min(94vw, 640px); }
+#verify-body { max-height: 62vh; overflow-y: auto; padding-right: 4px; }
+.pc-header .pc-name { flex: 1; min-width: 0; }

@@ -19,6 +19,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const { execFileSync, spawn } = require('child_process');
 
 const DEFAULT_REPO = 'luo-sri/env-fingerprint';
@@ -336,7 +337,10 @@ function normalizeRelease(data) {
       : (typeof a.browserDownloadUrl === 'string' ? a.browserDownloadUrl : '');
     if (!name || !url) continue;
     const size = Number(a.size);
-    assets.push({ name, browser_download_url: url, size: Number.isFinite(size) ? size : 0 });
+    const digest = typeof a.digest === 'string' ? a.digest.trim() : (typeof a.sha256 === 'string' ? 'sha256:' + a.sha256.trim() : '');
+    const asset = { name, browser_download_url: url, size: Number.isFinite(size) ? size : 0 };
+    if (digest) asset.digest = digest; // 仅在有值时附加，兼容既有 Release 数据结构断言
+    assets.push(asset);
   }
 
   let version = normalizeVersion(data.tag_name);
@@ -814,6 +818,49 @@ async function downloadFile(url, destPath, opts = {}) {
   const err = new Error(`下载失败（已尝试 ${candidates.length} 个地址）: ${attempts.join(' | ')}`);
   err.attempts = attempts;
   throw err;
+}
+
+/* ============================== 更新包完整性校验 ============================== */
+
+function normalizeDigest(digest) {
+  if (!digest) return '';
+  let d = String(digest).trim().toLowerCase();
+  if (d.startsWith('sha256:')) d = d.slice(7);
+  return /^[a-f0-9]{64}$/.test(d) ? d : '';
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    const st = fs.createReadStream(filePath);
+    st.on('error', reject);
+    st.on('data', (c) => h.update(c));
+    st.on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+/**
+ * 校验下载完成的更新包：
+ * - 若 Release 资产带 digest（GitHub 现在会返回 sha256:...）则必须 SHA-256 完全一致；
+ * - 始终校验文件大小（asset.size > 0 时）；
+ * - 缺少 digest 时降级为仅大小校验（verified: 'size'），不阻断旧 Release 更新。
+ */
+async function verifyDownloadedAsset(filePath, asset) {
+  const a = asset || {};
+  let st;
+  try { st = fs.statSync(filePath); } catch (e) { return { ok: false, error: '更新包文件不存在' }; }
+  if (!st.isFile() || st.size <= 0) return { ok: false, error: '更新包为空或不是文件' };
+  const expectedSize = Number(a.size) || 0;
+  if (expectedSize > 0 && st.size !== expectedSize) {
+    return { ok: false, error: '更新包大小不一致（期望 ' + expectedSize + ' 字节，实际 ' + st.size + ' 字节）', expectedSize, actualSize: st.size };
+  }
+  const expectedDigest = normalizeDigest(a.digest || a.sha256);
+  if (!expectedDigest) return { ok: true, verified: 'size', size: st.size, digest: '' };
+  const actual = await sha256File(filePath);
+  if (actual !== expectedDigest) {
+    return { ok: false, error: '更新包 SHA-256 校验失败（可能下载不完整或被篡改），已拒绝安装', expected: expectedDigest, actual, size: st.size };
+  }
+  return { ok: true, verified: 'sha256', size: st.size, digest: actual };
 }
 
 /* ============================== 解压 / 源码覆盖 ============================== */
@@ -1317,6 +1364,9 @@ module.exports = {
   installerDownloadUrl,
   // 下载
   downloadFile,
+  verifyDownloadedAsset,
+  sha256File,
+  normalizeDigest,
   // 解压 / 源码覆盖
   extractZip,
   prepareSourceUpdate,

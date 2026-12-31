@@ -22,6 +22,9 @@ const { normalizeProxyScheme, normalizeManualProxyInput, chromeProxyScheme } = r
 const { upsertManualProxy } = require('./manual-proxy');
 const updater = require('./updater');
 const faviconCache = require('./favicon-cache');
+const backup = require('./backup');
+const cookieUtils = require('./cookie-utils');
+const panelGuard = require('./panel-guard');
 
 // 环境检测面板（由本地 HTTP 服务提供，避免 file:// 下 fetch 受限，且能携带校验参数）
 const FP_PANEL_FILE = path.join(__dirname, '..', 'ui', 'fp-panel.html');
@@ -90,21 +93,23 @@ const UPDATE_REPO = 'luo-sri/env-fingerprint';
 // ---- 根据代理地区覆盖指纹的时区 ----
 // 注意：只覆盖 fingerprint（本次启动生效），不覆盖 profile.options（保留用户配置）。
 // 这样代理失效降级直连后，可用 options 重新生成指纹恢复用户配置，避免"环境与配置不一致"。
-// 语言固定为简体中文（zh-CN），不跟随代理；时区跟随代理地区（保证 IP 与时区一致）。
+// 语言跟随用户配置（未设置时默认 zh-CN），不跟随代理；时区跟随代理地区（保证 IP 与时区一致）。
 function applyRegionFingerprint(profile, region) {
   if (!region || !REGION_FP_MAP[region]) return;
   const fpMap = REGION_FP_MAP[region];
   if (!profile.fingerprint) profile.fingerprint = {};
 
-  // 覆盖时区（跟随代理地区，保证 IP 地理位置与时区一致）
+  // 覆盖时区（跟随代理地区，保证 IP 地理位置与时区一致），并同步重算当前偏移（含夏令时）
   profile.fingerprint.timezone = fpMap.timezone;
-  // 重新计算 tzOffset
   try {
-    const off = new Intl.DateTimeFormat('en-US', { timeZone: fpMap.timezone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
-    const local = new Intl.DateTimeFormat('en-US', { hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
-    const tzDate = new Date(off.replace(/(\d{4})\/(\d{2})\/(\d{2}), (\d{2}):(\d{2}):(\d{2})/, '$1-$2-$3T$4:$5:$6'));
-    const localDate = new Date(local.replace(/(\d{4})\/(\d{2})\/(\d{2}), (\d{2}):(\d{2}):(\d{2})/, '$1-$2-$3T$4:$5:$6'));
-    profile.fingerprint.tzOffset = Math.round((tzDate - localDate) / 60000);
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: fpMap.timezone, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
+    }).formatToParts(new Date());
+    const m = {};
+    for (const p of parts) m[p.type] = p.value;
+    const asUTC = Date.UTC(+m.year, +m.month - 1, +m.day, +m.hour, +m.minute, +m.second);
+    profile.fingerprint.tzOffset = Math.round((asUTC - Date.now()) / 60000);
   } catch (e) {
     // 计算失败时保持原值
   }
@@ -113,12 +118,13 @@ function applyRegionFingerprint(profile, region) {
   const lang = (profile.options && profile.options.language && profile.options.language !== 'auto') ? profile.options.language : 'zh-CN';
   const langShort = lang.split('-')[0];
   profile.fingerprint.languages = lang === langShort ? [lang] : [lang, langShort];
+  profile.fingerprint.locale = profile.fingerprint.languages[0];
   profile.fingerprint.acceptLanguage = profile.fingerprint.languages.map((l, i) => i === 0 ? l : l + ';q=0.9').join(',');
 
   // 注意：不修改 profile.options（保留用户配置的时区/语言），
   // 降级直连时用 profiles 重新生成指纹即可恢复用户配置。
 
-  if (logger) logger.info('时区跟随代理地区，语言固定简体中文', { region, timezone: fpMap.timezone, language: 'zh-CN' });
+  if (logger) logger.info('时区跟随代理地区，语言跟随用户配置', { region, timezone: fpMap.timezone, locale: profile.fingerprint.locale });
 }
 
 // P8：提取实际使用的代理信息（原 chrome:launch / switchEnv 3 处重复，统一为一处）
@@ -403,6 +409,9 @@ function plainCandidatesForUi(list) {
   }));
 }
 
+const panelAllowedPorts = new Set(); // 本地面板接口允许访问的环境代理本地端口（防任意本地端口探测）
+const panelAllowedUps = new Set();   // 本地面板接口允许访问的上游代理 host:port
+
 // 生成检测面板 URL（携带环境名/节点/期望出口 IP/代理入口，供面板做"代理是否真正生效"对比）
 function getFpPanelUrl(profile, extra) {
   const base = panelPort ? ('http://127.0.0.1:' + panelPort + '/panel') : FP_PANEL_URL;
@@ -415,10 +424,12 @@ function getFpPanelUrl(profile, extra) {
   if (ch.region) q.push('region=' + encodeURIComponent(ch.region));
   if (ch.kind) q.push('kind=' + ch.kind);
   if (expectIp) q.push('expect=' + encodeURIComponent(expectIp));
-  if (ch.localPort) q.push('port=' + ch.localPort);
-  if (ch.kind === 'core' && ch.port) q.push('corePort=' + ch.port);
+  if (ch.localPort) { q.push('port=' + ch.localPort); panelAllowedPorts.add(Number(ch.localPort)); }
+  if (ch.kind === 'core' && ch.port) { q.push('corePort=' + ch.port); panelAllowedPorts.add(Number(ch.port)); }
   if (ch.kind !== 'core' && ch.upstream && ch.upstream.host) {
-    q.push('up=' + encodeURIComponent(ch.upstream.host + ':' + ch.upstream.port));
+    const upStr = ch.upstream.host + ':' + ch.upstream.port;
+    q.push('up=' + encodeURIComponent(upStr));
+    panelAllowedUps.add(upStr);
   }
   return base + (q.length ? ('?' + q.join('&')) : '');
 }
@@ -563,7 +574,7 @@ function probeUrlViaProxy(opts) {
   });
 }
 
-/** 启动本地面板服务（只监听 127.0.0.1，端口随机） */
+/** 启动本地面板服务（只监听 127.0.0.1，端口随机；带同源/Host 校验与端口白名单，防止恶意网页借道探测本地服务） */
 function startPanelServer() {
   let htmlCache = null;
   let htmlMtime = 0;
@@ -571,6 +582,15 @@ function startPanelServer() {
     const srv = http.createServer(async (req, res) => {
       try {
         const u = new URL(req.url, 'http://127.0.0.1');
+        const srvPort = srv.address() && srv.address().port;
+        // Host / Sec-Fetch-Site / Origin 同源校验（防 DNS Rebinding 与恶意网页借道访问本地面板接口）
+        const guard = panelGuard.isAllowedPanelRequest(req.headers, srvPort);
+        if (!guard.ok) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(guard.reason);
+          return;
+        }
+        const baseHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
         if (u.pathname === '/panel' || u.pathname === '/') {
           // 文件未变化时直接用内存缓存（避免每次请求都同步读盘）
           const st = fs.statSync(FP_PANEL_FILE);
@@ -578,7 +598,7 @@ function startPanelServer() {
             htmlCache = fs.readFileSync(FP_PANEL_FILE);
             htmlMtime = st.mtimeMs;
           }
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
           res.end(htmlCache);
           return;
         }
@@ -587,8 +607,15 @@ function startPanelServer() {
           const rawKey = String(u.searchParams.get('key') || domain).replace(/[^a-z0-9._-]/gi, '_').slice(0, 80);
           // v2.6：缓存命名空间升级，避免继续命中旧版仅猜 /favicon.ico 抓到的模糊/占位图标
           const key = 'v2-' + rawKey;
+          const fPort = parseInt(u.searchParams.get('port') || '', 10) || 0;
+          const fUp = String(u.searchParams.get('up') || '');
+          if (!panelGuard.isAllowedPanelPort(fPort, panelAllowedPorts) || !panelGuard.isAllowedPanelUp(fUp, panelAllowedUps)) {
+            res.writeHead(403, Object.assign({ 'Content-Type': 'text/plain; charset=utf-8' }, baseHeaders));
+            res.end('port not allowed');
+            return;
+          }
           if (!/^[a-z0-9.-]+$/.test(domain)) {
-            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.writeHead(400, Object.assign({ 'Content-Type': 'text/plain; charset=utf-8' }, baseHeaders));
             res.end('bad domain');
             return;
           }
@@ -599,27 +626,34 @@ function startPanelServer() {
             cacheDir: path.join(getDataDir(), 'favicon-cache')
           });
           if (r && r.buffer) {
-            res.writeHead(200, {
+            res.writeHead(200, Object.assign({
               'Content-Type': r.contentType || 'image/x-icon',
               'Cache-Control': 'public, max-age=86400',
               'X-Favicon-Source': r.source || '',
               'X-Favicon-Cached': r.cached ? '1' : '0'
-            });
+            }, baseHeaders));
             res.end(r.buffer);
           } else {
-            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.writeHead(404, Object.assign({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
             res.end('no favicon');
           }
           return;
         }
         if (u.pathname === '/probe') {
+          const pPort = parseInt(u.searchParams.get('port') || '', 10) || 0;
+          const pUp = String(u.searchParams.get('up') || '');
+          if (!panelGuard.isAllowedPanelPort(pPort, panelAllowedPorts) || !panelGuard.isAllowedPanelUp(pUp, panelAllowedUps)) {
+            res.writeHead(403, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
+            res.end(JSON.stringify({ ok: false, error: '代理端口未在当前环境白名单内' }));
+            return;
+          }
           const r = await probeUrlViaProxy({
             url: u.searchParams.get('url') || '',
             port: u.searchParams.get('port') || '',
-            up: u.searchParams.get('up') || '',
+            up: pUp,
             timeoutMs: u.searchParams.get('timeout') || 8000
           });
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
           res.end(JSON.stringify(r));
           return;
         }
@@ -627,6 +661,11 @@ function startPanelServer() {
           const started = Date.now();
           const port = parseInt(u.searchParams.get('port') || '', 10) || 0;
           const up = u.searchParams.get('up') || '';
+          if (!panelGuard.isAllowedPanelPort(port, panelAllowedPorts) || !panelGuard.isAllowedPanelUp(up, panelAllowedUps)) {
+            res.writeHead(403, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
+            res.end(JSON.stringify({ ok: false, error: '代理端口未在当前环境白名单内' }));
+            return;
+          }
           let ip = '';
           if (port > 0) {
             const r = await egressViaProxy({ host: '127.0.0.1', port, scheme: 'http' }, { timeout: 8000 });
@@ -638,11 +677,11 @@ function startPanelServer() {
           } else {
             ip = await directEgressIp({ timeout: 6000 });
           }
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, baseHeaders));
           res.end(JSON.stringify({ ip: ip || '', ms: Date.now() - started }));
           return;
         }
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.writeHead(404, Object.assign({ 'Content-Type': 'text/plain; charset=utf-8' }, baseHeaders));
         res.end('not found');
       } catch (e) {
         try { res.writeHead(500); res.end('error'); } catch (e2) {}
@@ -1096,11 +1135,23 @@ function createWindow() {
     backgroundColor: theme === 'dark' ? '#1e1e2e' : '#f5f5f7',
     webPreferences: {
       contextIsolation: true,
-      sandbox: false,
+      sandbox: true,
       nodeIntegration: false,
+      webviewTag: false,
       preload: path.join(__dirname, 'preload.js')
     }
   });
+
+  // 渲染层加固：禁止打开新窗口 / 跳转到外部页面 / 挂载 webview（主界面只允许本地 index.html）
+  try {
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    mainWindow.webContents.on('will-navigate', (e, url) => {
+      const allowed = pathToFileURL(path.join(__dirname, '..', 'ui', 'index.html')).href;
+      if (String(url).split('#')[0].split('?')[0] !== allowed) e.preventDefault();
+    });
+    mainWindow.webContents.on('will-attach-webview', (e) => e.preventDefault());
+    mainWindow.webContents.session.setPermissionRequestHandler((wc, permission, cb) => cb(false));
+  } catch (e) {}
 
   mainWindow.loadFile(path.join(__dirname, '..', 'ui', 'index.html'));
   // 等首帧就绪再显示，避免启动白屏闪烁
@@ -1603,6 +1654,95 @@ function setupIpc() {
   ipcMain.handle('profiles:rotateProxy', (e, id) => {
     const px = profiles.rotateProxy(id);
     return px;
+  });
+
+  // 复制环境：全新种子/机器码，代理与选项照搬（不改变源环境）
+  ipcMain.handle('profiles:duplicate', (e, id) => {
+    try {
+      const existing = new Set(profiles.data.profiles.map(p => p.machineId));
+      let p = profiles.duplicate(id);
+      let attempts = 0;
+      while (p && existing.has(p.machineId) && attempts < 10) { p = profiles.duplicate(id); attempts++; }
+      if (!p) return { ok: false, error: '环境不存在' };
+      if (!p.ephemeral) scheduleEnvIconTargetsSync(300);
+      return { ok: true, profile: profiles._public(p) };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  });
+
+  // 环境备份导出 / 导入（.miragebak；可选口令加密；不包含 Cookie 与明文密码）
+  ipcMain.handle('backup:export', async (e, opts) => {
+    try {
+      const o = opts || {};
+      const password = typeof o.password === 'string' ? o.password : '';
+      if (password && password.length < 4) return { ok: false, error: '加密口令至少需要 4 位' };
+      const ids = Array.isArray(o.profileIds) && o.profileIds.length ? new Set(o.profileIds) : null;
+      const list = profiles.data.profiles.filter(p => p && !p.ephemeral && (!ids || ids.has(p.id)));
+      if (!list.length) return { ok: false, error: '没有可导出的环境' };
+      const includeProxyPool = o.includeProxyPool !== false;
+      let pool = [];
+      if (includeProxyPool) {
+        try {
+          const pp = settingsStore.read('proxypool', { proxies: [] }) || {};
+          pool = Array.isArray(pp.proxies) ? pp.proxies : [];
+        } catch (e2) { pool = []; }
+      }
+      const payload = backup.createBackupPayload({
+        profiles: list, proxyPool: pool, includeProxyPool,
+        appVersion: process.env.MIRAGE_APP_VERSION || app.getVersion()
+      });
+      const text = backup.encodeBackup(payload, password);
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const r = await dialog.showSaveDialog(mainWindow, {
+        title: '导出环境备份',
+        defaultPath: path.join(app.getPath('documents'), 'mirage-env-backup-' + stamp + (password ? '-encrypted' : '') + '.miragebak'),
+        filters: [{ name: '指纹环境浏览器备份 (*.miragebak)', extensions: ['miragebak'] }]
+      });
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+      fs.writeFileSync(r.filePath, text, 'utf8');
+      logger.info('[备份导出] 已导出环境配置', { count: payload.profiles.length, proxyPool: (payload.proxyPool || []).length, encrypted: !!password });
+      return { ok: true, count: payload.profiles.length, proxyPoolCount: (payload.proxyPool || []).length, encrypted: !!password, path: r.filePath };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  });
+
+  ipcMain.handle('backup:import', async (e, opts) => {
+    try {
+      const o = opts || {};
+      const password = typeof o.password === 'string' ? o.password : '';
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '导入环境备份',
+        properties: ['openFile'],
+        filters: [{ name: '指纹环境浏览器备份 (*.miragebak)', extensions: ['miragebak'] }, { name: '所有文件', extensions: ['*'] }]
+      });
+      if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+      const st = fs.statSync(r.filePaths[0]);
+      if (!st.isFile()) return { ok: false, error: '所选路径不是文件' };
+      if (st.size > backup.LIMITS.maxBytes) return { ok: false, error: '备份文件过大（上限 20MB）' };
+      const text = fs.readFileSync(r.filePaths[0], 'utf8');
+      let decoded;
+      try { decoded = backup.decodeBackup(text, password); }
+      catch (err) {
+        const msg = String((err && err.message) || err);
+        return { ok: false, error: msg, needPassword: /口令|加密/.test(msg) };
+      }
+      if (!decoded.payload.profiles.length) return { ok: false, error: '备份内没有可导入的环境' };
+      const created = profiles.importBackupProfiles(decoded.payload.profiles, { regenerate: !!o.regenerate });
+      let proxyAdded = 0;
+      if (decoded.proxyPool && decoded.proxyPool.length && o.importProxyPool !== false) {
+        const poolData = settingsStore.read('proxypool', { proxies: [] }) || { proxies: [] };
+        const merged = backup.mergeProxyPool(poolData.proxies || [], decoded.proxyPool);
+        proxyAdded = merged.added;
+        if (proxyAdded) { poolData.proxies = merged.proxies; settingsStore.write('proxypool', poolData); }
+      }
+      scheduleEnvIconTargetsSync(300);
+      logger.info('[备份导入] 已导入环境配置', { count: created.length, proxyAdded, encrypted: decoded.encrypted });
+      return { ok: true, imported: created.length, proxyAdded, encrypted: decoded.encrypted, profiles: created.map(p => profiles._public(p)) };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
   });
 
   // 检测环境当前代理可用性（v2.2.8）：不启动浏览器也能检测环境代理是否可用
@@ -2348,6 +2488,99 @@ function setupIpc() {
     }
   });
 
+  // v3.0 指纹体检：30+ 项真实可见特征逐项比对，输出评分与明细
+  ipcMain.handle('chrome:fpAudit', async (e, profileId) => {
+    try {
+      const inst = launcher.get(profileId);
+      if (!inst) return { ok: false, error: '该环境未启动，请先启动 Chrome' };
+      const profile = profiles.get(profileId);
+      if (!profile) return { ok: false, error: '身份不存在' };
+      const audit = await cdp.auditFingerprint(inst.port, profile).catch(err => ({ ok: false, error: String(err) }));
+      return Object.assign({ profileId, name: profile.name }, audit);
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  // Cookie 管理（运行中的环境）：导出 / 导入 / 清除
+  ipcMain.handle('chrome:cookiesExport', async (e, profileId) => {
+    try {
+      const inst = launcher.get(profileId);
+      if (!inst) return { ok: false, error: '该环境未启动，请先启动 Chrome 后再导出 Cookie' };
+      const profile = profiles.get(profileId);
+      if (!profile) return { ok: false, error: '身份不存在' };
+      const cookies = await cdp.getAllCookies(inst.port);
+      if (!cookies.length) return { ok: true, count: 0, message: '当前环境没有 Cookie 可导出' };
+      const text = cookieUtils.buildCookieFile(cookies);
+      const safeName = String(profile.name || 'env').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const r = await dialog.showSaveDialog(mainWindow, {
+        title: '导出 Cookie',
+        defaultPath: path.join(app.getPath('documents'), safeName + '-cookies-' + stamp + '.json'),
+        filters: [{ name: 'Cookie JSON (*.json)', extensions: ['json'] }]
+      });
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+      fs.writeFileSync(r.filePath, text, 'utf8');
+      logger.info('[Cookie 导出] 已导出', { profileId, count: cookies.length });
+      return { ok: true, count: cookies.length, path: r.filePath };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  });
+
+  ipcMain.handle('chrome:cookiesImport', async (e, profileId) => {
+    try {
+      const inst = launcher.get(profileId);
+      if (!inst) return { ok: false, error: '该环境未启动，请先启动 Chrome 后再导入 Cookie' };
+      const profile = profiles.get(profileId);
+      if (!profile) return { ok: false, error: '身份不存在' };
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '导入 Cookie',
+        properties: ['openFile'],
+        filters: [{ name: 'Cookie JSON (*.json)', extensions: ['json'] }, { name: '所有文件', extensions: ['*'] }]
+      });
+      if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+      const st = fs.statSync(r.filePaths[0]);
+      if (!st.isFile()) return { ok: false, error: '所选路径不是文件' };
+      if (st.size > cookieUtils.LIMITS.maxFileBytes) return { ok: false, error: 'Cookie 文件过大（上限 10MB）' };
+      const text = fs.readFileSync(r.filePaths[0], 'utf8');
+      const parsed = cookieUtils.parseCookieFile(text);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      if (!parsed.cookies.length) return { ok: false, error: '没有可导入的有效 Cookie' + (parsed.errors[0] ? '（' + parsed.errors[0] + '）' : '') };
+      let okCount = 0;
+      const failErrors = parsed.errors.slice();
+      for (const c of parsed.cookies) {
+        try {
+          const ok = await cdp.setCookie(inst.port, c);
+          if (ok) okCount++; else if (failErrors.length < cookieUtils.LIMITS.maxErrors) failErrors.push('写入失败：' + c.name + ' @ ' + (c.domain || c.url || ''));
+        } catch (err2) {
+          if (failErrors.length < cookieUtils.LIMITS.maxErrors) failErrors.push('写入异常：' + c.name);
+        }
+      }
+      logger.info('[Cookie 导入] 完成', { profileId, total: parsed.total, imported: okCount, failed: parsed.total - okCount });
+      return {
+        ok: okCount > 0, total: parsed.total, imported: okCount, failed: parsed.total - okCount,
+        skipped: parsed.skipped, errors: failErrors.slice(0, cookieUtils.LIMITS.maxErrors),
+        error: okCount > 0 ? undefined : 'Cookie 写入失败'
+      };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  });
+
+  ipcMain.handle('chrome:cookiesClear', async (e, profileId) => {
+    try {
+      const inst = launcher.get(profileId);
+      if (!inst) return { ok: false, error: '该环境未启动，请先启动 Chrome 后再清除 Cookie' };
+      if (!profiles.get(profileId)) return { ok: false, error: '身份不存在' };
+      await cdp.clearCookies(inst.port);
+      logger.info('[Cookie 清除] 已清除当前环境全部 Cookie', { profileId });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  });
+
   // 无痕模式 — 真实 Chrome --incognito
   ipcMain.handle('chrome:incognito', async (e, profileId) => {
     try {
@@ -2534,6 +2767,15 @@ function setupIpc() {
           const url = asset ? asset.browser_download_url : ('https://github.com/' + UPDATE_REPO + '/releases/download/v' + version + '/browser-env-fingerprint-Portable-' + version + '.exe');
           const dest = path.join(tmpRoot, 'browser-env-fingerprint-Portable-' + version + '.exe');
           await updater.downloadFile(url, dest, { timeoutMs: 600000, minBytes: 20 * 1024 * 1024, mirrors, onProgress });
+          if (asset) {
+            const vf = await updater.verifyDownloadedAsset(dest, asset);
+            if (!vf.ok) {
+              try { fs.unlinkSync(dest); } catch (e2) {}
+              logger.warn('[更新下载] 便携版完整性校验失败', { err: vf.error, expected: vf.expected, actual: vf.actual });
+              return { ok: false, error: vf.error };
+            }
+            logger.info('[更新下载] 便携版完整性校验通过', { verified: vf.verified, size: vf.size });
+          }
           updateState.prepared = { mode: 'portable', version, newExePath: dest, targetExePath: process.env.PORTABLE_EXECUTABLE_FILE };
         } else {
           // 安装版：下载 Setup 安装包，重启时静默安装（/S）并自动拉起新版本
@@ -2541,6 +2783,15 @@ function setupIpc() {
           const url = asset ? asset.browser_download_url : updater.installerDownloadUrl({ repo: UPDATE_REPO, version });
           const dest = path.join(tmpRoot, 'browser-env-fingerprint-Setup-' + version + '.exe');
           await updater.downloadFile(url, dest, { timeoutMs: 600000, minBytes: 20 * 1024 * 1024, mirrors, onProgress });
+          if (asset) {
+            const vf = await updater.verifyDownloadedAsset(dest, asset);
+            if (!vf.ok) {
+              try { fs.unlinkSync(dest); } catch (e2) {}
+              logger.warn('[更新下载] 安装包完整性校验失败', { err: vf.error, expected: vf.expected, actual: vf.actual });
+              return { ok: false, error: vf.error };
+            }
+            logger.info('[更新下载] 安装包完整性校验通过', { verified: vf.verified, size: vf.size });
+          }
           updateState.prepared = { mode: 'installer', version, installerPath: dest };
         }
       } else {

@@ -112,24 +112,30 @@ Chrome 的 `--proxy-server` **不支持** URL 内嵌账号密码（`http://user:
 `CdpClient.connect()` 在 browser-level WebSocket 上启用 `Target.setAutoAttach({ autoAttach: true, waitForDebuggerOnStart: true, flatten: true })`，对每个新附着的页面会话（通过顶层 `sessionId` 发送命令）执行：
 
 1. `Page.enable` / `Network.enable`；
-2. `Network.setUserAgentOverride`（含完整 `userAgentMetadata` 与不带 `;q=` 的 `acceptLanguage`）；
-3. `Page.addScriptToEvaluateOnNewDocument` 注册 `buildInjectionScript(fp)`；
-4. `Runtime.runIfWaitingForDebugger` 放行，并保持会话连接不关闭（关闭会导致脚本注册失效）。
+2. `Emulation.setTimezoneOverride` / `Emulation.setLocaleOverride`（内核级时区与默认区域覆盖，确保 `Date.getHours()`、`Intl` 与配置一致）；
+3. `Network.setUserAgentOverride`（含完整 `userAgentMetadata` 与不带 `;q=` 的 `acceptLanguage`）；
+4. `Page.addScriptToEvaluateOnNewDocument` 注册 `buildInjectionScript(fp)`；并在页面会话上再开 `Target.setAutoAttach`，接管 Worker 与 OOPIF；
+5. `Runtime.runIfWaitingForDebugger` 放行，并保持会话连接不关闭（关闭会导致脚本注册失效）。
 
-随后 `ensurePanelPage()` 将初始 `about:blank` 标签导航到 `http://127.0.0.1:<panelPort>/panel?...`（IP 环境检测页）。因为导航发生在脚本注册之后，首个检测页文档在页面脚本执行前就已注入指纹，无需再 `Page.reload`。带账号密码的代理仅在对应会话上开启 `Fetch` 域处理认证（无认证代理绝不开启 `Fetch`）。
+子目标处理：`worker` / `shared_worker` 会话在启动暂停阶段用 `Runtime.evaluate(buildWorkerInjectionScript(fp))` 注入后放行并 detach；`iframe`（OOPIF，跨站 iframe）与页面走同样的时区/UA/脚本注册流程并保持会话；其余 `chrome://` / devtools / 非内容目标放行后 detach。
+
+随后 `ensurePanelPage()` 将初始 `about:blank` 标签导航到 `http://127.0.0.1:<panelPort>/panel?...`（IP 环境检测页）。因为导航发生在脚本注册之后，首个检测页文档在页面脚本执行前就已注入指纹，无需再 `Page.reload`。带账号密码的代理仅在对应页面会话上开启 `Fetch` 域处理认证（无认证代理绝不开启 `Fetch`）。
 
 指纹脚本来自 `src/shared/fp-script.js`，覆盖：
 
 | 维度 | 手段 |
 |---|---|
-| `navigator.userAgent / platform / hardwareConcurrency / deviceMemory / languages` | 重定义 getter |
-| `screen.*` / `devicePixelRatio` | 重定义 |
-| WebGL `UNMASKED_VENDOR_WEBGL / UNMASKED_RENDERER_WEBGL` | 拦截 `getParameter` |
-| Canvas 指纹 | 像素级微噪声（同一环境内噪声恒定，避免「每次刷新都变」这种更可疑的特征） |
-| AudioContext 指纹 | 采样值微扰 |
-| 时区 | `Intl.DateTimeFormat` / `Date.prototype.getTimezoneOffset` 覆写 |
-| 字体 | `offsetWidth` 测量扰动 + 字体列表过滤 |
-| `navigator.webdriver` | 置 `false`，并删掉 CDP 残留属性 |
+| `navigator.userAgent / platform / hardwareConcurrency / deviceMemory / languages / locale` | 重定义 getter；UA-CH 同步经 `Network.setUserAgentOverride` 与 `navigator.userAgentData` 高熵值覆盖 |
+| `screen.*` / `availLeft` / `isExtended` / `devicePixelRatio` / 窗口外框 | 重定义 getter |
+| WebGL `UNMASKED_VENDOR_WEBGL / UNMASKED_RENDERER_WEBGL` 与 `readPixels` | 拦截 `getParameter`，对 RGBA/UNSIGNED_BYTE 读取做稀疏确定性噪声 |
+| WebGPU 适配器 `vendor/architecture/device/description` | 与 WebGL 同一显卡的 PCI ID / 微架构，拦截 `GPUAdapter.info` 与 `requestAdapter` |
+| Canvas / OffscreenCanvas 指纹 | 像素级确定性微噪声（同身份恒定，避免「每次刷新都变」） |
+| AudioContext 指纹 | `getChannelData`、频域数据与 OfflineAudioContext 微扰 |
+| 时区 | CDP 内核级时区覆盖 + `Intl.DateTimeFormat` / `Date.prototype.getTimezoneOffset` 兜底 |
+| 默认区域 | CDP `Emulation.setLocaleOverride` + 各 `Intl.*` 构造器默认区域覆写 |
+| 媒体设备 / 语音 / 存储配额 / 电池 / 网络 / 插件 / 权限 | 在原型层重定义，避免实例级 own property 暴露 |
+| WebRTC | 默认 `disable_non_proxied_udp` 策略 + ICE candidate / SDP 中非 mDNS IP 清洗 |
+| `navigator.webdriver` / `window.chrome` | 置 `false` 并补齐常见 Chrome 对象 |
 
 ### 步骤 4：双重取证（安全底线）
 
@@ -206,8 +212,9 @@ TCP 连接代理
 
 | 域 | 例子 |
 |---|---|
-| `profiles:` | `list` / `create` / `checkProxy` / `switchProxy` / `setNode` / `applyManualProxy` |
-| `chrome:` | `launch` / `close` / `switchEnv` / `incognito` / `fpcheck` |
+| `profiles:` | `list` / `create` / `duplicate` / `checkProxy` / `switchProxy` / `setNode` / `applyManualProxy` |
+| `backup:` | `export` / `import`（`.miragebak`，可选口令加密） |
+| `chrome:` | `launch` / `close` / `switchEnv` / `incognito` / `fpcheck` / `fpAudit` / `cookiesExport` / `cookiesImport` / `cookiesClear` |
 | `proxypool:` | `sync` / `test` / `importSubscription` / `tagRegions` / `healthCheck` / `globalProxyEnable` |
 | `settings:` | `get` / `set` |
 

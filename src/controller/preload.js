@@ -8,9 +8,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 const channels = [
   'profiles:list', 'profiles:getDefault', 'profiles:create', 'profiles:remove',
   'profiles:update', 'profiles:setDefault', 'profiles:regenerate', 'profiles:rotateProxy', 'profiles:switchProxy', 'profiles:checkProxy', 'profiles:checkAllProxies',
+  'profiles:duplicate', 'backup:export', 'backup:import',
   'profiles:proxyNodes', 'profiles:setNode', 'profiles:applyManualProxy',
   'profiles:fallbackCandidates', 'profiles:applyFallback',
-  'chrome:launch', 'chrome:close', 'chrome:incognito', 'chrome:switchEnv', 'chrome:fpcheck',
+  'chrome:launch', 'chrome:close', 'chrome:incognito', 'chrome:switchEnv', 'chrome:fpcheck', 'chrome:fpAudit',
+  'chrome:cookiesExport', 'chrome:cookiesImport', 'chrome:cookiesClear',
   'chrome:check', 'chrome:selectPath', 'chrome:openDownload', 'chrome:redetect', 'chrome:status',
   'window:minimize', 'window:close', 'window:maximize', 'window:isMaximized', 'window:closeAction',
   'settings:get', 'settings:set',

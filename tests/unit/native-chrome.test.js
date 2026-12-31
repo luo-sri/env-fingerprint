@@ -89,9 +89,12 @@ test('ChromeLauncher.setChromePath 校验文件名与存在性', () => {
   }
 });
 
-test('CDP autoAttach：非 page/chrome:// session 放行后 detach，disconnect 清理连接', () => {
+test('CDP autoAttach：非 page/chrome:// session 放行后 detach，disconnect 清理连接（v3 增加 Worker/OOPIF 注入）', () => {
   const src = read('src/controller/cdp-client.js');
-  assert.ok(src.includes("sess.type !== 'page' || isChromeUrl"), '非 page 或 chrome:// 目标走旁路分支');
+  assert.ok(src.includes("(sess.type !== 'page' && !isIframe) || isChromeUrl"), '非 page/iframe 或 chrome:// 目标走旁路分支');
+  assert.ok(src.includes("const isWorker = sess.type === 'worker' || sess.type === 'shared_worker'"), 'Worker 目标走专用注入分支');
+  assert.ok(src.includes("const isIframe = sess.type === 'iframe'"), '跨域 iframe(OOPIF) 独立注入');
+  assert.ok(src.includes("'Target.setAutoAttach'"), '页面级 autoAttach 接管 Worker/OOPIF 子目标');
   assert.ok(src.includes("'Target.detachFromTarget'"), '非内容目标 detach');
   assert.ok(src.includes('c.browserWs.close()') && src.includes('this.connections.delete(profileId)'), 'disconnect 关闭 browserWs 并移除连接');
   assert.ok(src.includes('ensurePanelPage(port, url)'), '提供检测页导航/新开标签辅助方法');

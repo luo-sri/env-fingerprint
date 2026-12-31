@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>指纹环境浏览器</title>
   <link rel="icon" href="../../app-icon.ico">
   <link rel="stylesheet" href="index.css">
@@ -62,11 +63,20 @@
       <div class="toolbar">
         <h2>身份环境</h2>
         <div class="toolbar-actions">
-          <input type="text" id="search-input" class="search-input" placeholder="搜索身份...">
+          <input type="text" id="search-input" class="search-input" placeholder="搜索名称 / 分组 / 备注 / 机器码 / 节点 / IP">
+          <button id="btn-backup" class="action-btn" title="导出/导入环境配置备份，支持口令加密">📦 备份 / 迁移</button>
           <button id="btn-check-ip" class="action-btn" title="检测每个环境的代理 IP 是否可用">🔍 检测 IP</button>
           <button id="btn-refresh-profiles" class="action-btn" title="刷新环境列表与运行状态">↻ 刷新</button>
           <button id="btn-new-profile" class="action-btn">+ 新建环境</button>
         </div>
+      </div>
+      <div id="batch-bar" class="batch-bar hidden">
+        <span id="batch-count" class="batch-count">已选 0 个环境</span>
+        <button id="btn-batch-select-all" class="action-btn" title="全选当前搜索结果中的全部环境">全选当前</button>
+        <button id="btn-batch-launch" class="action-btn" title="依次启动所选环境">▶ 批量启动</button>
+        <button id="btn-batch-close" class="action-btn" title="关闭所选环境正在运行的 Chrome">■ 批量关闭</button>
+        <button id="btn-batch-export" class="action-btn" title="仅导出所选环境的配置备份">⬇ 导出所选</button>
+        <button id="btn-batch-clear" class="action-btn">清空选择</button>
       </div>
       <div id="profile-list" class="profile-grid"></div>
     </div>
@@ -80,11 +90,21 @@
         <button id="btn-detail-launch" class="action-btn primary-launch">▶ 启动环境</button>
         <button id="btn-detail-switch-ip" class="action-btn" title="选择节点，或让系统随机更换可用 IP">🔄 换IP / 选节点</button>
         <button id="btn-check-ip-one" class="action-btn">🔍 检测 IP</button>
-        <button id="btn-fpcheck" class="action-btn">🔍 指纹检测</button>
+        <button id="btn-fpcheck" class="action-btn" title="对运行中的环境做 30+ 项指纹一致性体检">🩺 指纹体检</button>
       </div>
       <!-- 代理通道（v2.4：一环境一独立通道，独立出口 IP） -->
       <div id="detail-proxy" class="proxy-panel"></div>
       <div id="detail-fingerprint" class="fp-grid"></div>
+      <div id="detail-tools" class="tools-panel">
+        <div class="tools-title">环境工具 <span class="tools-sub">Cookie 迁移与配置复制</span></div>
+        <div class="tools-actions">
+          <button id="btn-detail-duplicate" class="action-btn" title="复制代理、分组、选项与备注，并生成全新的设备机器码">📋 复制此环境</button>
+          <button id="btn-cookies-export" class="action-btn" title="导出当前环境的全部 Cookie（需先启动环境）">⬇ 导出 Cookie</button>
+          <button id="btn-cookies-import" class="action-btn" title="导入通用 Cookie JSON（需先启动环境）">⬆ 导入 Cookie</button>
+          <button id="btn-cookies-clear" class="action-btn" title="清除当前环境全部 Cookie（需先启动环境）">🧹 清除 Cookie</button>
+        </div>
+        <div class="tools-hint">Cookie 导出/导入需先启动该环境；导出为通用 Cookie JSON，可在不同环境间迁移登录态。清除 Cookie 后已登录的网站需要重新登录。</div>
+      </div>
     </div>
   </main>
 
@@ -613,12 +633,50 @@
     </div>
   </div>
 
+  <!-- 备份与迁移弹窗 -->
+  <div id="backup-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content" style="max-width: 580px;">
+      <div class="modal-header">
+        <h2>备份与迁移</h2>
+        <button id="btn-backup-close" class="modal-close" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="backup-tip">导出的 <b>.miragebak</b> 包含环境名称、分组、备注、指纹种子与代理配置（<b>不含代理密码</b>），可选附带代理池（同样不含密码）；不包含 Cookie、缓存与登录态。导入时始终创建新环境，不会覆盖现有环境。</p>
+        <div class="backup-section">
+          <div class="backup-section-title">导出</div>
+          <div class="form-row">
+            <label>加密口令（可选，至少 4 位；留空则导出为明文 JSON）</label>
+            <input type="password" id="backup-password" class="set-input" placeholder="设置口令保护备份文件；导入加密备份时也在此填写" autocomplete="new-password">
+          </div>
+          <label class="backup-check"><input type="checkbox" id="backup-include-pool" checked> 同时导出代理池（密码会被移除，导入后需重新填写）</label>
+          <div class="backup-actions">
+            <button id="btn-backup-export-all" class="action-btn" type="button">导出全部环境</button>
+            <button id="btn-backup-export-selected" class="action-btn" type="button" disabled>仅导出已选环境</button>
+          </div>
+        </div>
+        <div class="backup-section">
+          <div class="backup-section-title">导入</div>
+          <p class="backup-tip" style="margin-bottom: 8px;">若备份文件已加密，请先在上方口令框填写导出时的口令。导入时会校验文件格式、完整性与口令。</p>
+          <label class="backup-check"><input type="checkbox" id="backup-regenerate"> 导入时重新生成指纹（不保留原设备机器码）</label>
+          <div class="backup-actions">
+            <button id="btn-backup-import" class="primary-btn" type="button">选择备份文件并导入</button>
+          </div>
+        </div>
+        <div id="backup-result" class="backup-result"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-backup-cancel" class="action-btn" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 指纹核实弹窗 -->
   <div id="verify-modal" class="modal hidden">
     <div class="modal-overlay"></div>
     <div class="modal-content modal-small">
       <div class="modal-header">
-        <h2>环境切换核实</h2>
+        <h2 id="verify-title">环境切换核实</h2>
       </div>
       <div class="modal-body" id="verify-body"></div>
       <div class="modal-footer">

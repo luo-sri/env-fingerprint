@@ -12,7 +12,49 @@
 
 const WebSocket = require('ws');
 const http = require('http');
-const { buildInjectionScript } = require('../shared/fp-script');
+const { buildInjectionScript, buildWorkerInjectionScript } = require('../shared/fp-script');
+
+// ---------- 指纹体检用的纯函数工具 ----------
+function canonicalLocale(tag) {
+  try { return Intl.getCanonicalLocales(String(tag))[0] || String(tag); } catch (e) { return String(tag || ''); }
+}
+/** 计算某时区在给定时刻的预期页面值：getTimezoneOffset（分钟）与小时 */
+function tzExpectedNow(timeZone, now) {
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    });
+    const map = {};
+    for (const p of dtf.formatToParts(now || new Date())) map[p.type] = p.value;
+    const asUTC = Date.UTC(+map.year, +map.month - 1, +map.day, +map.hour, +map.minute, +map.second);
+    const offsetMin = -Math.round((asUTC - (now || new Date()).getTime()) / 60000); // 同 Date.getTimezoneOffset 符号
+    return { offsetMin, hour: +map.hour, canonical: dtf.resolvedOptions().timeZone };
+  } catch (e) { return null; }
+}
+/** 从 WebRTC candidate 集合里提取可能泄漏的公网/内网 IP（忽略 mDNS、0.0.0.0 与回环） */
+function extractRtcIps(rtc) {
+  const found = [];
+  const seen = new Set();
+  const push = (ip) => {
+    if (!ip || ip === '0.0.0.0' || ip === '::' || ip === '::1' || ip === '127.0.0.1' || /\.local$/i.test(ip)) return;
+    if (!seen.has(ip)) { seen.add(ip); found.push(ip); }
+  };
+  const scan = (text) => {
+    const s = String(text || '');
+    const v4 = s.match(/(?:\d{1,3}\.){3}\d{1,3}/g) || [];
+    v4.forEach(push);
+    // IPv6 字面量（候选行里至少两个冒号且是十六进制段，避免误伤时间戳/端口）
+    const v6 = s.match(/(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}/gi) || [];
+    v6.forEach(x => { if (!/^[0-9a-f]+$/i.test(x.replace(/:/g, ''))) return; push(x); });
+  };
+  const candidates = (rtc && Array.isArray(rtc.candidates)) ? rtc.candidates : [];
+  candidates.forEach(scan);
+  if (rtc && rtc.sdp) {
+    String(rtc.sdp).split(/\r?\n/).filter(l => /candidate:/i.test(l)).forEach(scan);
+  }
+  return found;
+}
 
 class CdpClient {
   constructor(logger) {
@@ -51,11 +93,13 @@ class CdpClient {
     });
 
     const script = buildInjectionScript(profile.fingerprint);
+    const workerScript = buildWorkerInjectionScript(profile.fingerprint);
     const state = {
       browserWs,
       port,
       profile,
       script,
+      workerScript,
       msgId: 0,
       pending: new Map(),
       sessions: new Map(),       // sessionId -> sess
@@ -203,11 +247,27 @@ class CdpClient {
   async _setupSession(state, sess) {
     const { sessionId } = sess;
     const u0 = sess.url || '';
+    const isWorker = sess.type === 'worker' || sess.type === 'shared_worker';
+    if (isWorker) {
+      // Worker 目标：在启动暂停阶段用 Runtime.evaluate 注入 Worker 专用脚本（Page.addScript 不覆盖 Worker）
+      try {
+        if (state.workerScript) {
+          await this._sendBrowser(state, 'Runtime.evaluate', { expression: state.workerScript, returnByValue: true }, sessionId, 4000).catch(() => {});
+        }
+      } finally {
+        await this._sendBrowser(state, 'Runtime.runIfWaitingForDebugger', {}, sessionId, 3000).catch(() => {});
+        await this._sendBrowser(state, 'Target.detachFromTarget', { sessionId }, null, 3000).catch(() => {});
+        state.sessions.delete(sessionId);
+        sess.setupDone = true;
+      }
+      return false;
+    }
+    const isIframe = sess.type === 'iframe';
     // chrome://newtab/（用户 Ctrl+T 新标签）保持挂载并预注册脚本，否则用户在新标签地址栏输入网址导航后不会注入；
     // 其余 chrome:// 内部页（设置/扩展等）与 devtools://、非 page 目标放行调试等待后 detach，避免影响浏览器自身 UI。
     const isNewTabInternal = /^chrome:\/\/newtab\/?$/i.test(u0) || /^about:newtab$/i.test(u0);
     const isChromeUrl = /^(chrome|devtools|chrome-extension|edge|chrome-search|chrome-untrusted):/i.test(u0) && !isNewTabInternal;
-    if (sess.type !== 'page' || isChromeUrl) {
+    if ((sess.type !== 'page' && !isIframe) || isChromeUrl) {
       await this._sendBrowser(state, 'Runtime.runIfWaitingForDebugger', {}, sessionId, 3000).catch(() => {});
       await this._sendBrowser(state, 'Target.detachFromTarget', { sessionId }, null, 3000).catch(() => {});
       state.sessions.delete(sessionId);
@@ -217,8 +277,19 @@ class CdpClient {
 
     const fp = state.profile.fingerprint || {};
     try {
-      await this._sendBrowser(state, 'Page.enable', {}, sessionId);
+      await this._sendBrowser(state, 'Page.enable', {}, sessionId).catch(() => {});
       await this._sendBrowser(state, 'Network.enable', {}, sessionId).catch(() => {});
+
+      // 内核级时区/区域覆盖：让 Date.getHours()/Intl 默认区域与目标身份一致（JS 补丁仅作兜底）
+      try {
+        if (fp.timezone) {
+          await this._sendBrowser(state, 'Emulation.setTimezoneOverride', { timezoneId: fp.timezone }, sessionId, 3000).catch(() => {});
+        }
+        const locale = fp.locale || (Array.isArray(fp.languages) && fp.languages[0]) || '';
+        if (locale) {
+          await this._sendBrowser(state, 'Emulation.setLocaleOverride', { locale }, sessionId, 3000).catch(() => {});
+        }
+      } catch (e) {}
 
       // UA-CH 网络层 Client Hints 覆盖（acceptLanguage 不带 ;q= 权重）
       try {
@@ -248,8 +319,17 @@ class CdpClient {
       // 核心：先注册新文档脚本，再放行 debugger —— 首个文档的内联脚本执行前指纹已就绪
       await this._sendBrowser(state, 'Page.addScriptToEvaluateOnNewDocument', { source: state.script }, sessionId);
 
+      // 开启页面级 autoAttach，接管跨域 iframe（OOPIF）与 Worker 子目标，避免它们读取宿主真实指纹
+      if (!isIframe) {
+        await this._sendBrowser(state, 'Target.setAutoAttach', {
+          autoAttach: true,
+          waitForDebuggerOnStart: true,
+          flatten: true
+        }, sessionId, 3000).catch(() => {});
+      }
+
       // 代理认证：仅在代理有 username 时在该 session 上开启 Fetch
-      if (state.proxyAuth) {
+      if (state.proxyAuth && !isIframe) {
         await this._sendBrowser(state, 'Fetch.enable', {
           handleAuthRequests: true,
           patterns: [{ urlPattern: '*' }]
@@ -258,6 +338,14 @@ class CdpClient {
         }).catch((e) => {
           this.logger.warn('Fetch.enable 失败', { err: String(e) });
         });
+      }
+
+      if (isIframe) {
+        // OOPIF：对当前文档补一次立即执行，再放行并保持 session 以覆盖后续跨域导航
+        await this._sendBrowser(state, 'Runtime.evaluate', { expression: state.script, returnByValue: true }, sessionId, 2500).catch(() => {});
+        await this._sendBrowser(state, 'Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
+        sess.setupDone = true;
+        return true;
       }
 
       await this._sendBrowser(state, 'Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
@@ -495,7 +583,7 @@ class CdpClient {
       } catch (e) {}
     });
 
-    await _send('Runtime.enable');
+    await _send('Runtime.evaluate', { expression: '1' }).catch(() => {});
     const expr = 'JSON.stringify((function(){' +
       'var glInfo={v:"",r:""};' +
       'try{var c=document.createElement("canvas");var gl=c.getContext("webgl");' +
@@ -563,6 +651,161 @@ class CdpClient {
     };
   }
 
+  /**
+   * v3.0 指纹体检：一次性采集 30+ 项浏览器真实可见特征（含 Worker / WebGPU / WebRTC / 媒体 / 语音 / 存储 / 音频）
+   * 并与环境配置逐项比对，返回 score + checks 明细。
+   */
+  async auditFingerprint(port, profile) {
+    const fp = (profile && profile.fingerprint) || {};
+    const probe = '(async function(){' +
+      'function safe(fn,d){try{return fn();}catch(e){return d;}}' +
+      'function hash(s){var h=2166136261>>>0;s=String(s);for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);}' +
+      'function canvasHash(){try{var c=document.createElement("canvas");c.width=260;c.height=50;var x=c.getContext("2d");x.textBaseline="top";x.font="14px Arial";x.fillStyle="#f60";x.fillRect(0,0,260,50);x.fillStyle="#069";x.fillText("BrowserFP v3 audit 检测 123",4,20);var d=c.toDataURL();return {hash:hash(d),len:d.length};}catch(e){return {hash:"",len:0,err:String(e)};}}' +
+      'var out={};' +
+      'out.fp=!!window.__mirageFpApplied;' +
+      'out.ua=navigator.userAgent;' +
+      'out.platform=navigator.platform;' +
+      'out.languages=Array.prototype.slice.call(navigator.languages||[]);' +
+      'out.locale=safe(function(){return Intl.DateTimeFormat().resolvedOptions().locale;}, "");' +
+      'out.numberLocale=safe(function(){return new Intl.NumberFormat().resolvedOptions().locale;}, "");' +
+      'out.timezone=safe(function(){return Intl.DateTimeFormat().resolvedOptions().timeZone;}, "");' +
+      'out.dateOffset=safe(function(){return new Date().getTimezoneOffset();}, null);' +
+      'out.dateHour=safe(function(){return new Date().getHours();}, null);' +
+      'out.hw=navigator.hardwareConcurrency;' +
+      'out.dm=navigator.deviceMemory;' +
+      'out.webdriver=navigator.webdriver;' +
+      'out.maxTouchPoints=navigator.maxTouchPoints;' +
+      'out.screen=safe(function(){return {w:screen.width,h:screen.height,aw:screen.availWidth,ah:screen.availHeight,cd:screen.colorDepth,dpr:window.devicePixelRatio,availLeft:screen.availLeft,availTop:screen.availTop,isExtended:screen.isExtended};}, null);' +
+      'out.win=safe(function(){return {ow:window.outerWidth,oh:window.outerHeight,iw:window.innerWidth,ih:window.innerHeight,sx:window.screenX,sy:window.screenY};}, null);' +
+      'out.plugins=navigator.plugins?navigator.plugins.length:-1;' +
+      'out.mimeTypes=navigator.mimeTypes?navigator.mimeTypes.length:-1;' +
+      'out.dnt=navigator.doNotTrack;' +
+      'out.voices=safe(function(){return speechSynthesis.getVoices().length;}, -1);' +
+      'var c1=canvasHash(),c2=canvasHash();out.canvasFp=c1.hash;out.canvasFp2=c2.hash;' +
+      'var gl={v:"",r:"",px:""};try{var cv=document.createElement("canvas");cv.width=16;cv.height=16;var g=cv.getContext("webgl");if(g){var ex=g.getExtension("WEBGL_debug_renderer_info");if(ex){gl.v=String(g.getParameter(ex.UNMASKED_VENDOR_WEBGL));gl.r=String(g.getParameter(ex.UNMASKED_RENDERER_WEBGL));}}}catch(e){}out.webgl=gl;' +
+      'out.uaData=navigator.userAgentData?{brands:(navigator.userAgentData.brands||[]).map(function(b){return {brand:b.brand,version:b.version};}),platform:navigator.userAgentData.platform,mobile:navigator.userAgentData.mobile}:null;' +
+      'if(navigator.userAgentData&&navigator.userAgentData.getHighEntropyValues){try{var hi=await navigator.userAgentData.getHighEntropyValues(["architecture","bitness","platformVersion","uaFullVersion","fullVersionList","wow64","model"]);out.uaHigh={architecture:hi.architecture,bitness:hi.bitness,platformVersion:hi.platformVersion,uaFullVersion:hi.uaFullVersion,wow64:hi.wow64,model:hi.model,fullVersionList:(hi.fullVersionList||[]).map(function(b){return {brand:b.brand,version:b.version};})};}catch(e){out.uaHigh={error:String(e)};}}' +
+      'if(navigator.mediaDevices&&navigator.mediaDevices.enumerateDevices){try{var ds=await navigator.mediaDevices.enumerateDevices();out.mediaDevices=ds.map(function(d){return {kind:d.kind,label:d.label,deviceId:d.deviceId};});}catch(e){out.mediaDevices=null;}}' +
+      'if(navigator.storage&&navigator.storage.estimate){try{var es=await navigator.storage.estimate();out.storage=es.quota;}catch(e){out.storage=null;}}' +
+      'out.webgpu=null;if(navigator.gpu&&navigator.gpu.requestAdapter){try{var ad=await Promise.race([navigator.gpu.requestAdapter(),new Promise(function(r){setTimeout(function(){r(null);},1500);})]);if(ad){var inf=ad.info||(ad.requestAdapterInfo?await ad.requestAdapterInfo():null);if(inf)out.webgpu={vendor:String(inf.vendor||""),architecture:String(inf.architecture||""),device:String(inf.device||""),description:String(inf.description||"")};}}catch(e){out.webgpuError=String(e);}}' +
+      'out.rtc={candidates:[],sdp:""};try{if(window.RTCPeerConnection){var pc=new RTCPeerConnection({iceServers:[]});pc.createDataChannel("x");var cs=[];pc.onicecandidate=function(e){if(e.candidate&&e.candidate.candidate)cs.push(e.candidate.candidate);};var offer=await pc.createOffer();await pc.setLocalDescription(offer);await new Promise(function(r){setTimeout(r,700);});out.rtc.candidates=cs;out.rtc.sdp=(pc.localDescription&&pc.localDescription.sdp)||"";try{pc.close();}catch(e){}}}catch(e){out.rtc.error=String(e);}' +
+      'out.audioFp=null;try{var OAC=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(OAC){var ac=new OAC(1,4096,44100);var osc=ac.createOscillator();osc.type="triangle";osc.frequency.value=10000;var comp=ac.createDynamicsCompressor();osc.connect(comp);comp.connect(ac.destination);osc.start(0);var buf=await ac.startRendering();var dd=buf.getChannelData(0);var acc=0;for(var i=4000;i<4096;i++)acc+=Math.abs(dd[i]);out.audioFp=hash(acc.toFixed(8));}}catch(e){out.audioFp="";}' +
+      'out.fonts=["Arial","Times New Roman","Courier New","Microsoft YaHei","SimSun","Segoe UI"].map(function(f){var ok=false;try{ok=document.fonts.check("12px "+String.fromCharCode(34)+f+String.fromCharCode(34));}catch(e){}return {name:f,ok:ok};});' +
+      'return JSON.stringify(out);})()';
+
+    let raw = null;
+    for (let attempt = 0; attempt < 3 && !raw; attempt++) {
+      raw = await this._evalOnPage(port, probe, { awaitPromise: true }).catch(() => null);
+      if (!raw) await new Promise(r => setTimeout(r, 200));
+    }
+    let obs = null;
+    try { obs = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+    if (!obs || typeof obs !== 'object') {
+      return { ok: false, matched: false, score: 0, checks: [], mismatches: [], error: '无法读取页面指纹（环境页面未就绪）' };
+    }
+
+    const checks = [];
+    const add = (key, label, expected, actual, ok, extra) => {
+      checks.push(Object.assign({ key, label, expected, actual, ok: !!ok }, extra || {}));
+    };
+    const lang0 = (fp.languages && fp.languages[0]) || 'zh-CN';
+    const expUaMajor = fp.uaMajor || (parseInt(String(fp.uaFullVersion || fp.userAgent || '').replace(/^.*Chrome\//, '').split('.')[0], 10) || 0);
+
+    add('fpFlag', '注入标记', '已注入', obs.fp ? '已注入' : '未注入', obs.fp === true);
+    add('userAgent', 'User-Agent', fp.userAgent, obs.ua, obs.ua === fp.userAgent);
+    add('platform', '平台', fp.platform, obs.platform, obs.platform === fp.platform);
+    add('languages', '语言列表', (fp.languages || []).join(','), (obs.languages || []).join(','), (obs.languages || []).join(',') === (fp.languages || []).join(','));
+    const expLocale = canonicalLocale(fp.locale || lang0);
+    add('locale', 'Intl 区域', expLocale, canonicalLocale(obs.locale), canonicalLocale(obs.locale) === expLocale);
+    add('numberLocale', '数字格式区域', expLocale, canonicalLocale(obs.numberLocale), canonicalLocale(obs.numberLocale) === expLocale);
+    let expTzCanon = fp.timezone || '';
+    let tzExp = null;
+    try { tzExp = tzExpectedNow(fp.timezone, new Date()); if (tzExp) expTzCanon = tzExp.canonical; } catch (e) {}
+    add('timezone', '时区', expTzCanon, obs.timezone, String(obs.timezone || '') === expTzCanon || String(obs.timezone || '') === fp.timezone);
+    if (tzExp) {
+      const okDate = obs.dateOffset === tzExp.offsetMin && obs.dateHour === tzExp.hour;
+      add('dateTimezone', 'Date 时区联动', 'offset=' + tzExp.offsetMin + ', hour=' + tzExp.hour, 'offset=' + obs.dateOffset + ', hour=' + obs.dateHour, okDate);
+    }
+    add('hardwareConcurrency', 'CPU 核心数', fp.hardwareConcurrency, obs.hw, obs.hw === fp.hardwareConcurrency);
+    add('deviceMemory', '设备内存', fp.deviceMemory, obs.dm, obs.dm === fp.deviceMemory);
+    const sc = obs.screen || {};
+    add('screenWidth', '屏幕宽', fp.screen && fp.screen.width, sc.w, !!(fp.screen && sc.w === fp.screen.width));
+    add('screenHeight', '屏幕高', fp.screen && fp.screen.height, sc.h, !!(fp.screen && sc.h === fp.screen.height));
+    add('availWidth', '可用宽', fp.screen && fp.screen.availWidth, sc.aw, !!(fp.screen && sc.aw === fp.screen.availWidth));
+    add('availHeight', '可用高', fp.screen && fp.screen.availHeight, sc.ah, !!(fp.screen && sc.ah === fp.screen.availHeight));
+    add('dpr', 'DPR', fp.screen && fp.screen.dpr, sc.dpr, !!(fp.screen && sc.dpr === fp.screen.dpr));
+    add('screenOrigin', '屏幕起点/单屏', '0,0,false', (sc.availLeft + ',' + sc.availTop + ',' + sc.isExtended), sc.availLeft === 0 && sc.availTop === 0 && sc.isExtended === false);
+    const wn = obs.win || {};
+    add('windowChrome', '窗口外框', '外框 > 视口', 'outer=' + wn.ow + 'x' + wn.oh + ' inner=' + wn.iw + 'x' + wn.ih, wn.ow > wn.iw && wn.oh > wn.ih);
+    add('webdriver', 'webdriver', false, obs.webdriver, obs.webdriver === false);
+    add('plugins', '插件数量', 5, obs.plugins, obs.plugins === 5);
+    add('mimeTypes', 'MIME 数量', 2, obs.mimeTypes, obs.mimeTypes === 2);
+    const wg = fp.webgl || {};
+    add('webglVendor', 'WebGL 厂商', wg.unmaskedVendor, obs.webgl && obs.webgl.v, !!(obs.webgl && obs.webgl.v === wg.unmaskedVendor));
+    add('webglRenderer', 'WebGL 渲染器', wg.unmaskedRenderer, obs.webgl && obs.webgl.r, !!(obs.webgl && obs.webgl.r === wg.unmaskedRenderer));
+    if (fp.webgpu && obs.webgpu) {
+      const wpOk = ['vendor', 'architecture', 'device', 'description'].every(k => String(obs.webgpu[k] || '') === String(fp.webgpu[k] || ''));
+      add('webgpu', 'WebGPU 适配器', fp.webgpu.description, obs.webgpu.description + ' / ' + obs.webgpu.vendor + ' / ' + obs.webgpu.architecture, wpOk);
+    } else {
+      add('webgpu', 'WebGPU 适配器', fp.webgpu ? fp.webgpu.description : '', obs.webgpu ? '已读取' : '当前环境不可用（跳过）', true, { skipped: true });
+    }
+    add('canvasDeterministic', 'Canvas 噪声稳定', '两次读取一致', obs.canvasFp === obs.canvasFp2 && !!obs.canvasFp, !!obs.canvasFp && obs.canvasFp === obs.canvasFp2);
+    let uaOk = false;
+    const chromeBrand = obs.uaData && Array.isArray(obs.uaData.brands) ? obs.uaData.brands.find(b => b.brand === 'Google Chrome') : null;
+    if (chromeBrand) uaOk = String(chromeBrand.version) === String(expUaMajor) && obs.uaData.platform === (fp.uaPlatform || 'Windows');
+    add('uaData', 'UA-CH 品牌/平台', 'Google Chrome ' + expUaMajor + ' / ' + (fp.uaPlatform || 'Windows'), chromeBrand ? ('Google Chrome ' + chromeBrand.version + ' / ' + obs.uaData.platform) : '缺失', uaOk);
+    if (obs.uaHigh && !obs.uaHigh.error) {
+      add('uaHighPlatform', 'UA-CH 高熵平台版本', fp.uaPlatformVersion || '', obs.uaHigh.platformVersion, obs.uaHigh.platformVersion === (fp.uaPlatformVersion || ''));
+      add('uaHighArch', 'UA-CH 架构', (fp.uaArchitecture || 'x86') + '/' + (fp.uaBitness || '64'), (obs.uaHigh.architecture || '') + '/' + (obs.uaHigh.bitness || ''), obs.uaHigh.architecture === (fp.uaArchitecture || 'x86') && obs.uaHigh.bitness === (fp.uaBitness || '64'));
+    }
+    const md = fp.mediaDevices || {};
+    const expDevCount = (md.audioinput || 0) + (md.videoinput || 0) + (md.audiooutput || 0);
+    add('mediaDevices', '媒体设备数量', expDevCount, obs.mediaDevices ? obs.mediaDevices.length : '不可读', Array.isArray(obs.mediaDevices) && obs.mediaDevices.length === expDevCount);
+    add('voices', '语音列表数量', (fp.voices || []).length, obs.voices, obs.voices === (fp.voices || []).length);
+    add('storageQuota', '存储配额', fp.storageQuota, obs.storage, obs.storage === fp.storageQuota);
+    add('audioFp', 'Audio 指纹', '可读取（含噪声）', obs.audioFp === null ? '跳过' : (obs.audioFp || '读取失败'), obs.audioFp === null ? true : !!obs.audioFp, obs.audioFp === null ? { skipped: true } : undefined);
+    const leakIps = extractRtcIps(obs.rtc);
+    add('rtcLeak', 'WebRTC IP 防泄漏', '无 IP 候选泄漏', leakIps.length ? leakIps.join(', ') : ('仅本地/无泄漏（候选 ' + ((obs.rtc && obs.rtc.candidates) || []).length + ' 条）'), leakIps.length === 0);
+    if (obs.rtc) { obs.rtc = { candidateCount: (obs.rtc.candidates || []).length, leakIps }; }
+
+    const failed = checks.filter(c => !c.ok && !c.skipped);
+    const counted = checks.filter(c => !c.skipped);
+    const passed = counted.filter(c => c.ok).length;
+    const score = counted.length ? Math.round((passed / counted.length) * 100) : 0;
+    const mismatches = failed.map(c => c.key);
+    return {
+      ok: true, matched: failed.length === 0, score,
+      total: counted.length, passed,
+      checks, mismatches, actual: obs,
+      generatedAt: new Date().toISOString()
+    };
+  }
+
+  /** 读取当前环境全部 Cookie（运行中环境） */
+  async getAllCookies(port) {
+    let r = await this._sendViaPageWs(port, 'Network.getAllCookies', {}).catch(() => null);
+    if (!r || !Array.isArray(r.cookies)) {
+      r = await this._sendViaPageWs(port, 'Storage.getCookies', {}).catch(() => null);
+    }
+    return (r && Array.isArray(r.cookies)) ? r.cookies : [];
+  }
+
+  /** 写入单个 Cookie（参数必须已规范化） */
+  async setCookie(port, cookie) {
+    const r = await this._sendViaPageWs(port, 'Network.setCookie', cookie);
+    return !!(r && r.success !== false);
+  }
+
+  async clearCookies(port) {
+    await this._sendViaPageWs(port, 'Network.clearBrowserCookies', {});
+    return true;
+  }
+
+  async clearCache(port) {
+    await this._sendViaPageWs(port, 'Network.clearBrowserCache', {});
+    return true;
+  }
+
   _openTargetWs(wsUrl) {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
@@ -582,6 +825,10 @@ class CdpClient {
         const r = await this._sendToPageTarget(port, targetId, 'Runtime.evaluate', {
           expression, returnByValue: true, awaitPromise: !!o.awaitPromise
         });
+        if (r && r.exceptionDetails) {
+          const d = r.exceptionDetails.exception && r.exceptionDetails.exception.description || r.exceptionDetails.text || '';
+          this.logger.warn('CDP Runtime.evaluate 异常', { err: String(d).slice(0, 300) });
+        }
         return r && r.result ? r.result.value : null;
       } catch (e) { /* 回落到临时 WS */ }
     }
@@ -593,6 +840,10 @@ class CdpClient {
       const r = await this._send(conn, 'Runtime.evaluate', {
         expression, returnByValue: true, awaitPromise: !!o.awaitPromise
       });
+      if (r && r.exceptionDetails) {
+        const d = r.exceptionDetails.exception && r.exceptionDetails.exception.description || r.exceptionDetails.text || '';
+        this.logger.warn('CDP Runtime.evaluate 异常', { err: String(d).slice(0, 300) });
+      }
       return r && r.result ? r.result.value : null;
     } catch (e) {
       return null;
