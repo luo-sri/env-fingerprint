@@ -43,10 +43,47 @@ function buildWatcherScript() {
     '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
     '    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);',
     '    [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);',
-    '    public static IntPtr GetIconSafe(IntPtr h, IntPtr type) { IntPtr r = IntPtr.Zero; try { SendMessageTimeout(h, 0x7F, type, IntPtr.Zero, 0x2, 500, out r); } catch {} return r; }',
-    '    public static void SetIconSafe(IntPtr h, IntPtr type, IntPtr icon) { try { IntPtr r; SendMessageTimeout(h, 0x80, type, icon, 0x2, 500, out r); } catch {} }',
+    '    public static IntPtr GetIconSafe(IntPtr h, IntPtr type) { IntPtr r = IntPtr.Zero; try { SendMessageTimeout(h, WM_GETICON, type, IntPtr.Zero, 0x2, 500, out r); } catch {} return r; }',
+    '    public static void SetIconSafe(IntPtr h, IntPtr type, IntPtr icon) { try { IntPtr r; SendMessageTimeout(h, WM_SETICON, type, icon, 0x2, 500, out r); } catch {} }',
+    '    public static int ComputeStamp(string iconPath) {',
+    '        try {',
+    '            System.IO.FileInfo fi = new System.IO.FileInfo(iconPath);',
+    '            if (!fi.Exists) return 0;',
+    '            string s = fi.LastWriteTimeUtc.Ticks.ToString() + ":" + fi.Length.ToString();',
+    '            uint h = 2166136261;',
+    '            foreach (char c in s) { h ^= (byte)(c & 0xFF); h *= 16777619; h ^= (byte)(c >> 8); h *= 16777619; }',
+    '            return (int)(h | 1);',
+    '        } catch { return 0; }',
+    '    }',
+    '    static bool IsValidIcon(IntPtr hIcon) {',
+    '        if (hIcon == IntPtr.Zero) return false;',
+    '        try {',
+    '            ICONINFO ii;',
+    '            if (!GetIconInfo(hIcon, out ii)) return false;',
+    '            if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);',
+    '            if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);',
+    '            return true;',
+    '        } catch { return false; }',
+    '    }',
+    '    public static void EnsureIcon(IntPtr h, IntPtr big, IntPtr small, int stamp) {',
+    '        IntPtr curBig = GetIconSafe(h, new IntPtr(1));',
+    '        IntPtr curSmall = GetIconSafe(h, new IntPtr(0));',
+    '        bool already = stamp != 0 && GetPropW(h, ICON_PROP).ToInt64() == (long)stamp && IsValidIcon(curBig) && IsValidIcon(curSmall);',
+    '        if (already) return;',
+    '        if (big != IntPtr.Zero) SetIconSafe(h, new IntPtr(1), big);',
+    '        if (small != IntPtr.Zero) SetIconSafe(h, new IntPtr(0), small);',
+    '        if (stamp != 0) SetPropW(h, ICON_PROP, new IntPtr(stamp));',
+    '    }',
     '    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);',
     '    [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);',
+    '    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr GetPropW(IntPtr hWnd, string lpString);',
+    '    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool SetPropW(IntPtr hWnd, string lpString, IntPtr hData);',
+    '    [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO pii);',
+    '    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr hObject);',
+    '    [StructLayout(LayoutKind.Sequential)] struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }',
+    '    const uint WM_GETICON = 0x7F;',
+    '    const uint WM_SETICON = 0x80;',
+    '    const string ICON_PROP = "MirageIconStamp";',
     '    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLong32(IntPtr h, int idx);',
     '    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLong64(IntPtr h, int idx);',
     '    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);',
@@ -134,6 +171,7 @@ function buildWatcherScript() {
     '$hBigCache = [IntPtr]::Zero',
     '$hSmallCache = [IntPtr]::Zero',
     '$loadedIconPath = ""',
+    '$iconStamp = 0',
     '$ICON_SMALL = 0',
     '$ICON_BIG = 1',
     '$LR_LOADFROMFILE = 0x10',
@@ -171,25 +209,17 @@ function buildWatcherScript() {
     '            }',
     '            if ($pids.Count -eq 0) { continue }',
     '            if ($loadedIconPath -ne $iconPath) {',
-    '                if ($hBigCache -ne [IntPtr]::Zero) { [void][ChromeIconNative]::DestroyIcon($hBigCache) }',
-    '                if ($hSmallCache -ne [IntPtr]::Zero) { [void][ChromeIconNative]::DestroyIcon($hSmallCache) }',
     '                $hBigCache = [ChromeIconNative]::LoadImage([IntPtr]::Zero, $iconPath, 1, 32, 32, $LR_LOADFROMFILE)',
     '                $hSmallCache = [ChromeIconNative]::LoadImage([IntPtr]::Zero, $iconPath, 1, 16, 16, $LR_LOADFROMFILE)',
     '                $loadedIconPath = $iconPath',
+    '                $iconStamp = [ChromeIconNative]::ComputeStamp($iconPath)',
     '            }',
     '            if ($hBigCache -eq [IntPtr]::Zero -and $hSmallCache -eq [IntPtr]::Zero) { continue }',
     '            $wins = [ChromeIconNative]::FindWindows($pids)',
     '            foreach ($h in $wins) {',
     '                $aumidChanged = $false',
     '                if ($aumid) { $aumidChanged = [ChromeIconNative]::EnsureAumid($h, $iconPath, $aumid) }',
-    '                $curBig = [ChromeIconNative]::GetIconSafe($h, [IntPtr]$ICON_BIG)',
-    '                $curSmall = [ChromeIconNative]::GetIconSafe($h, [IntPtr]$ICON_SMALL)',
-    '                if ($hBigCache -ne [IntPtr]::Zero -and ($aumidChanged -or $curBig -ne $hBigCache)) {',
-    '                    [ChromeIconNative]::SetIconSafe($h, [IntPtr]$ICON_BIG, $hBigCache)',
-    '                }',
-    '                if ($hSmallCache -ne [IntPtr]::Zero -and ($aumidChanged -or $curSmall -ne $hSmallCache)) {',
-    '                    [ChromeIconNative]::SetIconSafe($h, [IntPtr]$ICON_SMALL, $hSmallCache)',
-    '                }',
+    '                [ChromeIconNative]::EnsureIcon($h, $hBigCache, $hSmallCache, $iconStamp)',
     '                if ($aumidChanged) { [void][ChromeIconNative]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0004 -bor 0x0010 -bor 0x0020) }',
     '            }',
     '        }',
@@ -729,7 +759,8 @@ class ChromeIconManager {
    * 通过隐藏窗口启动器启动 Chrome：首窗口先隐藏创建 → 设置 WM_SETICON → 再显示。
    * 返回的 child 是启动器进程句柄；启动器会等待 Chrome 主进程退出后才退出，因此 child 的 exit 与 Chrome 退出同步。
    */
-  launchHidden(chromePath, args) {
+  launchHidden(chromePath, args, opts) {
+    const o = opts || {};
     const exe = this.ensureLauncherHelper();
     const icon = this.ensureRuntimeFiles();
     fs.mkdirSync(this.runtimeDir, { recursive: true });
@@ -737,13 +768,22 @@ class ChromeIconManager {
     fs.writeFileSync(argsFile, args.join('\n'), 'utf8');
     const removeArgsFile = () => { try { fs.unlinkSync(argsFile); } catch (e) {} };
 
-    const child = spawn(exe, [chromePath, icon, argsFile], {
+    const exeArgs = [chromePath, icon, argsFile];
+    if (o.keepHidden) exeArgs.push('--keep-hidden');
+    if (o.embedParent) {
+      exeArgs.push('--embed-parent', String(o.embedParent));
+      if (o.embedRect) {
+        exeArgs.push('--embed-rect', String(o.embedRect.x || 0), String(o.embedRect.y || 0), String(o.embedRect.w || 0), String(o.embedRect.h || 0));
+      }
+    }
+    const child = spawn(exe, exeArgs, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: false
     });
 
     let browserPid = 0;
+    let frameHwnd = 0;
     let stdoutBuf = '';
     const browserPidPromise = new Promise((resolve) => {
       let settled = false;
@@ -757,8 +797,22 @@ class ChromeIconManager {
       child.on('error', () => { removeArgsFile(); done(0); });
       setTimeout(() => done(browserPid), 15000).unref();
     });
+    // 首个主窗口句柄（Chrome 主框架），供统一管理窗口嵌入使用
+    const frameHwndPromise = new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+      const scan = () => {
+        if (frameHwnd) return;
+        const m = stdoutBuf.match(/FRAME=(\d+)/);
+        if (m) { frameHwnd = parseInt(m[1], 10) || 0; if (frameHwnd) done(frameHwnd); }
+      };
+      child.stdout.on('data', scan);
+      child.on('exit', () => done(frameHwnd));
+      child.on('error', () => done(0));
+      setTimeout(() => done(frameHwnd), 15000).unref();
+    });
 
-    return { child, browserPidPromise, removeArgsFile };
+    return { child, browserPidPromise, frameHwndPromise, removeArgsFile };
   }
 
   /**
@@ -772,7 +826,8 @@ class ChromeIconManager {
     try {
       const exe = this.ensureLauncherHelper();
       execFileSync(exe, ['--close-pids', pids.join(',')], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
-      this._sleepSync(graceMs || 1500);
+      const wait = (typeof graceMs === 'number') ? graceMs : 1500;
+      if (wait > 0) this._sleepSync(wait);
       return true;
     } catch (e) {
       return false;

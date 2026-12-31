@@ -492,6 +492,23 @@ async function init() {
   $('#btn-close-minimize').addEventListener('click', () => answerCloseAsk('minimize'));
   $('#btn-close-quit').addEventListener('click', () => answerCloseAsk('quit'));
   if (api.on) api.on('window:closeAsk', () => openCloseAskModal());
+  // v3.2 多环境打开方式弹窗
+  document.querySelectorAll('#launch-mode-modal .lm-option').forEach((el) => {
+    el.addEventListener('click', () => setLaunchModeChoice(el.dataset.mode));
+  });
+  const lmOk = $('#btn-launch-mode-ok');
+  if (lmOk) lmOk.addEventListener('click', () => {
+    const checked = document.querySelector('#launch-mode-modal input[name="launch-mode"]:checked');
+    const mode = checked ? checked.value : 'separate';
+    const remember = !!($('#launch-mode-remember') && $('#launch-mode-remember').checked);
+    closeLaunchMode({ unified: mode === 'unified', remember });
+  });
+  ['#btn-launch-mode-cancel', '#btn-launch-mode-close'].forEach((sel) => {
+    const b = $(sel);
+    if (b) b.addEventListener('click', () => closeLaunchMode(null));
+  });
+  const lmOverlay = document.querySelector('#launch-mode-modal .modal-overlay');
+  if (lmOverlay) lmOverlay.addEventListener('click', () => closeLaunchMode(null));
   const setMaximizedUi = (flag) => {
     const btn = $('#btn-max');
     if (!btn) return;
@@ -512,6 +529,33 @@ async function init() {
   });
   const ghBtn = $('#btn-github');
   if (ghBtn) ghBtn.addEventListener('click', () => api.invoke('app:openRepo').catch(() => {}));
+  // 打赏弹窗：顶部按钮打开；收款码图片放进 assets/ 后自动展示，否则显示占位
+  const donateModal = $('#donate-modal');
+  const closeDonate = () => { if (donateModal) donateModal.classList.add('hidden'); };
+  const wireDonateQr = () => {
+    document.querySelectorAll('.donate-qr-wrap').forEach((wrap) => {
+      const img = wrap.querySelector('.donate-qr-img');
+      if (!img || img.dataset.wired === '1') return;
+      img.dataset.wired = '1';
+      const showOk = () => wrap.classList.add('has-img');
+      const showBad = () => { wrap.classList.remove('has-img'); };
+      img.addEventListener('load', () => { if (img.naturalWidth > 0) showOk(); else showBad(); });
+      img.addEventListener('error', showBad);
+      if (img.complete) { if (img.naturalWidth > 0) showOk(); else showBad(); }
+    });
+  };
+  const donateBtn = $('#btn-donate');
+  if (donateBtn && donateModal) {
+    donateBtn.addEventListener('click', () => { wireDonateQr(); donateModal.classList.remove('hidden'); });
+    ['#btn-donate-close', '#btn-donate-later'].forEach((sel) => {
+      const b = $(sel);
+      if (b) b.addEventListener('click', closeDonate);
+    });
+    const dmOverlay = donateModal.querySelector('.modal-overlay');
+    if (dmOverlay) dmOverlay.addEventListener('click', closeDonate);
+    const starBtn = $('#btn-donate-star');
+    if (starBtn) starBtn.addEventListener('click', () => { api.invoke('app:openRepo').catch(() => {}); closeDonate(); });
+  }
   $('#btn-theme').addEventListener('click', cycleTheme);
   initTooltips();
 
@@ -1468,6 +1512,71 @@ function renderList() {
   if (window.MirageI18n) window.MirageI18n.apply(container);
 }
 
+/* ==================== v3.2 多环境打开方式（启动弹窗 / 设置） ==================== */
+let _launchModeResolver = null;
+function setLaunchModeChoice(mode) {
+  document.querySelectorAll('#launch-mode-modal .lm-option').forEach((el) => {
+    const on = el.dataset.mode === mode;
+    el.classList.toggle('selected', on);
+    const r = el.querySelector('input[type="radio"]');
+    if (r) r.checked = on;
+  });
+}
+function closeLaunchMode(result) {
+  const modal = $('#launch-mode-modal');
+  if (modal) modal.classList.add('hidden');
+  const r = _launchModeResolver;
+  _launchModeResolver = null;
+  if (r) r(result);
+}
+function askLaunchMode(info) {
+  return new Promise((resolve) => {
+    if (_launchModeResolver) { try { _launchModeResolver(null); } catch (e) {} _launchModeResolver = null; }
+    const modal = $('#launch-mode-modal');
+    if (!modal) { resolve({ unified: false, remember: false }); return; }
+    _launchModeResolver = resolve;
+    const count = (info && info.count) || 1;
+    const running = (info && info.running) || 0;
+    const desc = count >= 2
+      ? ('本次将启动 ' + count + ' 个环境，请选择打开方式：')
+      : ('当前已有 ' + running + ' 个环境正在运行，再启动 1 个环境，请选择打开方式：');
+    const d = $('#launch-mode-desc');
+    if (d) d.textContent = desc;
+    setLaunchModeChoice('separate');
+    const rem = $('#launch-mode-remember');
+    if (rem) rem.checked = false;
+    modal.classList.remove('hidden');
+  });
+}
+/**
+ * 决定本次启动进入独立窗口还是统一窗口：
+ *   - 只启动 1 个环境且当前没有运行中的环境 → 始终独立窗口（即使设置为统一窗口）
+ *   - 批量启动 ≥2 个 / 已有环境在运行 → 按设置（每次询问 / 独立 / 统一）
+ * 返回 null 表示用户取消；{ unified: false } 独立窗口；{ unified: true } 统一窗口
+ */
+async function decideLaunchPlacement(count, excludeId) {
+  const n = Math.max(1, count || 1);
+  // 正在启动中的环境也计入「已有环境在运行」，避免第一个环境还在启动时点第二个绕过选择弹窗
+  const pending = Object.keys(launchBusy || {}).filter((k) => launchBusy[k] && k !== excludeId).length;
+  const running = runningProfiles.size + pending;
+  if (n === 1 && running === 0) return { unified: false };
+  const mode = (appSettings && appSettings.multiEnvOpenMode) || 'ask';
+  if (mode === 'separate') return { unified: false };
+  if (mode === 'unified') return { unified: true };
+  const res = await askLaunchMode({ count: n, running });
+  if (!res) return null;
+  if (res.remember) {
+    try {
+      const s = await api.invoke('settings:get');
+      const saved = await api.invoke('settings:set', Object.assign(s, { multiEnvOpenMode: res.unified ? 'unified' : 'separate' }));
+      appSettings = saved || appSettings;
+      const sel = $('#set-multi-env-mode');
+      if (sel) sel.value = res.unified ? 'unified' : 'separate';
+    } catch (e) {}
+  }
+  return { unified: !!res.unified };
+}
+
 async function handleAction(action, id) {
   const profile = profileList.find(p => p.id === id);
   if (!profile) return;
@@ -1498,9 +1607,14 @@ async function handleAction(action, id) {
   if (action === 'launch') {
     if (launchBusy[id]) return;
     launchBusy[id] = true;
+    let placement = { unified: false };
+    try {
+      placement = await decideLaunchPlacement(1, id);
+      if (!placement) { launchBusy[id] = false; return; }
+    } catch (e) { placement = { unified: false }; }
     toast('\u6b63\u5728\u542f\u52a8 Chrome\u2026');
     try {
-      const r = await api.invoke('chrome:launch', id);
+      const r = await api.invoke('chrome:launch', id, placement.unified ? { unified: true } : undefined);
       if (r.ok) {
         runningProfiles.add(id);
         // 更新 profile 数据（代理可能已被重新分配）
@@ -2196,6 +2310,12 @@ function showFpAuditResult(r) {
 async function batchLaunchSelected() {
   const ids = [...selectedIds].filter(id => !runningProfiles.has(id));
   if (!ids.length) { toast('所选环境均已在运行或未选择', 'err'); return; }
+  let placement = { unified: false };
+  try {
+    placement = await decideLaunchPlacement(ids.length);
+    if (!placement) return;
+  } catch (e) { placement = { unified: false }; }
+  const launchOpts = placement.unified ? { unified: true } : undefined;
   let ok = 0, fail = 0; const errs = [];
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i];
@@ -2203,7 +2323,7 @@ async function batchLaunchSelected() {
     if (!p) continue;
     toast('批量启动 (' + (i + 1) + '/' + ids.length + ')：' + short(p.name, 16) + '…');
     try {
-      const r = await api.invoke('chrome:launch', id);
+      const r = await api.invoke('chrome:launch', id, launchOpts);
       if (r && r.ok) {
         ok++;
         runningProfiles.add(id);
@@ -2380,6 +2500,8 @@ async function loadSettings() {
     $('#set-theme').value = s.theme || 'auto';
     $('#set-language').value = ['zh-CN', 'zh-TW', 'en-US', 'ja', 'ko', 'de', 'fr', 'es', 'ru'].includes(uiLang) ? uiLang : 'zh-CN';
     $('#set-close-action').value = s.closeAction || 'ask';
+    const lmSel = $('#set-multi-env-mode');
+    if (lmSel) lmSel.value = (s.multiEnvOpenMode === 'separate' || s.multiEnvOpenMode === 'unified') ? s.multiEnvOpenMode : 'ask';
     $('#set-timezone').value = s.defaultTimezone || 'auto';
     $('#set-proxy-mode').value = s.proxyMode || 'none';
     $('#set-net-test-host').value = s.netTestHost || 'example.com';
@@ -2423,9 +2545,9 @@ function updateProxyModeUI(mode) {
 
 function initSettings() {
   // 设置变更自动保存
-  ['set-theme', 'set-language', 'set-timezone', 'set-proxy-mode', 'set-net-test-host', 'set-close-action'].forEach(id => {
+  ['set-theme', 'set-language', 'set-timezone', 'set-proxy-mode', 'set-net-test-host', 'set-close-action', 'set-multi-env-mode'].forEach(id => {
     $('#' + id).addEventListener('change', async (e) => {
-      const key = { 'set-theme': 'theme', 'set-language': 'uiLanguage', 'set-timezone': 'defaultTimezone', 'set-proxy-mode': 'proxyMode', 'set-net-test-host': 'netTestHost', 'set-close-action': 'closeAction' }[id];
+      const key = { 'set-theme': 'theme', 'set-language': 'uiLanguage', 'set-timezone': 'defaultTimezone', 'set-proxy-mode': 'proxyMode', 'set-net-test-host': 'netTestHost', 'set-close-action': 'closeAction', 'set-multi-env-mode': 'multiEnvOpenMode' }[id];
       const s = await api.invoke('settings:get');
       const saved = await api.invoke('settings:set', Object.assign(s, { [key]: e.target.value }));
       appSettings = saved || appSettings;
@@ -2441,6 +2563,10 @@ function initSettings() {
       }
       if (key === 'closeAction') {
         toast(e.target.value === 'ask' ? '关闭行为：每次询问' : (e.target.value === 'minimize' ? '关闭行为：最小化到后台（托盘）' : '关闭行为：彻底退出应用'), 'ok');
+        return;
+      }
+      if (key === 'multiEnvOpenMode') {
+        toast(e.target.value === 'ask' ? '多环境打开方式：每次询问' : (e.target.value === 'separate' ? '多环境打开方式：每个环境独立窗口' : '多环境打开方式：统一窗口管理（第二个环境起自动合并）'), 'ok');
         return;
       }
       toast('\u8bbe\u7f6e\u5df2\u4fdd\u5b58', 'ok');

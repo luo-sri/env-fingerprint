@@ -107,14 +107,16 @@ test('零任务栏图标闪现：隐藏窗口预置图标后再显示的 C# 启�
   assert.ok(cs.includes('STARTF_USESHOWWINDOW') && cs.includes('si.wShowWindow = 0;'), '通过 STARTUPINFO 指定 SW_HIDE 隐藏首窗口');
   assert.ok(cs.includes('WS_THICKFRAME') && cs.includes('"Chrome_WidgetWin_1"'), '只定位可调整大小的主窗口，不误弹辅助窗口');
   const loopIdx = cs.indexOf('var shown = new HashSet<IntPtr>()');
-  const setIconIdx = cs.indexOf('SendMessage(h, WM_SETICON', loopIdx);
+  const ensureIdx = cs.indexOf('EnsureIcon(h, hBig, hSmall, iconStamp)', loopIdx);
   const showIdx = cs.indexOf('ShowWindow(h, 1)', loopIdx);
-  assert.ok(loopIdx > 0 && setIconIdx > loopIdx && showIdx > setIconIdx, '必须先发送 WM_SETICON 再 ShowWindow 显示窗口');
+  const helperIdx = cs.indexOf('static void EnsureIcon(');
+  assert.ok(loopIdx > 0 && ensureIdx > loopIdx && showIdx > ensureIdx && helperIdx > 0, '循环内先确保 WM_SETICON（含图标戳校验）再 ShowWindow 显示窗口');
+  assert.ok(cs.includes('SendMessage(h, WM_SETICON'), 'EnsureIcon 内发送 WM_SETICON');
   assert.ok(cs.includes('WaitForSingleObject(pi.hProcess'), '启动器等待 Chrome 主进程退出才退出，使 Node exit 事件同步');
 
   const launcherSrc = read('src/controller/chrome-launcher.js');
   const preRegIdx = launcherSrc.indexOf('this.iconManager.addTarget(dataRoot, opts.iconPath)');
-  const launchHiddenIdx = launcherSrc.indexOf('this.iconManager.launchHidden(this.chromePath, args)');
+  const launchHiddenIdx = launcherSrc.indexOf('this.iconManager.launchHidden(this.chromePath, args, { keepHidden: !!opts.keepHidden, embedParent');
   assert.ok(preRegIdx > 0 && launchHiddenIdx > preRegIdx, '图标看护目标须在 Chrome 拉起前预注册');
   assert.ok(launcherSrc.includes('launchHidden') && launcherSrc.includes('回退直接启动'), '启动器不可用时具备直接启动回退');
 });
@@ -125,9 +127,57 @@ test('检测页面板：快捷导航保留两个指定入口，连通性测试�
   assert.ok(!html.includes('<h2 id="t-sites">海外站点连通性'), '板块标题不再带「海外」');
   assert.ok(html.includes("key: 'qn-gyapi'") && html.includes('https://api.gyapi.xyz'), '保留快捷导航第一个指定入口');
   assert.ok(html.includes("key: 'qn-vpn2'") && html.includes('xn--9kqz23b19z.com'), '保留快捷导航第二个指定入口');
-  for (const s of ['Bing', 'Cloudflare', 'Microsoft']) {
-    assert.ok(html.includes("name: '" + s + "'"), '连通性测试新增常用参考站点 ' + s);
+  for (const s of ['百度', 'Bing', 'Cloudflare', 'Microsoft', '亚马逊', 'TikTok', '1688国际站', 'Facebook']) {
+    assert.ok(html.includes("name: '" + s + "'"), '连通性测试包含站点 ' + s);
   }
+  for (const removed of ['通用网站', 'Wikipedia', 'Netflix', 'Instagram']) {
+    assert.ok(!html.includes("name: '" + removed + "'"), '连通性测试已移除站点 ' + removed);
+  }
+  assert.ok(html.includes("key: 'baidu'") && html.includes('https://www.baidu.com') && html.includes('siteState.baidu'), '原通用网站改为百度并作为基础参考站点');
+  assert.ok(html.includes("name: '亚马逊'") && html.includes('https://www.amazon.com') && html.includes("name: 'TikTok'") && html.includes('https://www.tiktok.com') && html.includes("name: '1688国际站'") && html.includes('https://www.alibaba.com'), '新增亚马逊 / TikTok / 1688国际站');
+  const order = ['Google', 'YouTube', 'Facebook', '亚马逊', 'TikTok', '百度', 'ChatGPT', 'X (Twitter)', 'Microsoft', 'Bing', 'GitHub', 'Cloudflare', '1688国际站', 'DeepSeek'];
+  let last = -1;
+  for (const nm of order) {
+    const idx = html.indexOf("name: '" + nm + "'");
+    assert.ok(idx > last, '连通性测试站点按使用热度排序，顺序异常：' + nm);
+    last = idx;
+  }
+});
+
+test('任务栏图标协调：隐藏启动器/PS watcher/常驻 guard 均按图标戳与句柄有效性设置图标，不再跨进程争抢', () => {
+  const { buildHiddenLauncherCSharp } = require('../../src/shared/hidden-launch-cs.js');
+  const { buildEnvIconGuardCSharp } = require('../../src/shared/env-icon-guard-cs.js');
+  const { buildWatcherScript } = require('../../src/controller/chrome-icon.js');
+  const h = buildHiddenLauncherCSharp();
+  const g = buildEnvIconGuardCSharp();
+  const w = buildWatcherScript();
+  for (const [name, src] of [['hidden-launcher', h], ['env-icon-guard', g], ['watcher', w]]) {
+    assert.ok(src.includes('MirageIconStamp') && src.includes('GetPropW') && src.includes('SetPropW'), name + ' 使用窗口图标戳属性');
+    assert.ok(src.includes('GetIconInfo') && src.includes('IsValidIcon'), name + ' 校验 HICON 有效性，持有者退出后可自动恢复');
+  }
+  const main = read('src/controller/main.js');
+  assert.ok(main.includes("app.setAppUserModelId('com.mirage.browserenv')"), '应用 AUMID 与 package.json appId 对齐');
+  assert.ok(main.includes('function loadAppIcon()') && main.includes('nativeImage.createFromPath'), '主窗口/托盘使用 NativeImage 加载应用图标');
+  const nsh = read('resources/installer.nsh');
+  assert.ok(nsh.includes('WinShell::SetLnkAUMI "$DESKTOP\\指纹环境浏览器.lnk" "${APP_ID}"') && nsh.includes('WinShell::SetLnkAUMI "$SMPROGRAMS\\指纹环境浏览器.lnk" "${APP_ID}"'), '安装快捷方式写入 AUMID 保持任务栏图标关联');
+});
+
+test('检测页面板布局：快捷导航上移与代理链路/出口 IP 同行，纯净性评分位于原网络可用性位置，移除重复的网络可用性板块', () => {
+  const html = read('src/ui/fp-panel.html');
+  const iLink = html.indexOf('id="t-link"');
+  const iIp = html.indexOf('id="t-ip"');
+  const iQn = html.indexOf('id="t-qn"');
+  const iSites = html.indexOf('id="t-sites"');
+  const iPurity = html.indexOf('id="t-purity"');
+  const iSys = html.indexOf('id="t-sys"');
+  assert.ok(iLink > 0 && iLink < iIp && iIp < iQn && iQn < iSites && iSites < iPurity && iPurity < iSys,
+    '卡片顺序：代理链路 → 出口 IP → 快捷导航 → 连通性测试 → IP 纯净性评分 → 系统配置');
+  assert.ok(!html.includes('id="t-net"') && !html.includes('id="net-card"') && !html.includes('runNetCheck') && !html.includes('NET_TARGETS'),
+    '网络可用性板块与脚本已整块移除（与连通性测试重复）');
+  assert.ok(html.includes('class="card half" aria-labelledby="t-sys"') && html.includes('class="card half" aria-labelledby="t-fp"'),
+    '末行系统配置与浏览器指纹为半宽卡，铺满整行');
+  assert.ok(html.includes('.card.half { grid-column: span 3; }') && html.includes('grid-template-columns: repeat(6, minmax(0, 1fr));'),
+    '网格改为 6 列：常规卡占 2 列（一行 3 张）、半宽卡占 3 列');
 });
 
 test('本地免登录默认身份：书签栏默认展开、抑制登录推广且保留用户手动登录能力与既有配置', () => {

@@ -217,8 +217,9 @@ TCP 连接代理
 | `chrome:` | `launch` / `close` / `switchEnv` / `incognito` / `fpcheck` / `fpAudit` / `cookiesExport` / `cookiesImport` / `cookiesClear` |
 | `proxypool:` | `sync` / `test` / `importSubscription` / `tagRegions` / `healthCheck` / `globalProxyEnable` |
 | `settings:` | `get` / `set` |
+| `manager:` | `state` / `switch` / `closeEnv`（v3.2 多环境统一管理窗口） |
 
-事件（主进程 → 渲染层）：`chrome:exited`、`proxypool:syncProgress`、`proxypool:coreDownloadProgress`。
+事件（主进程 → 渲染层）：`chrome:exited`、`manager:stateChanged`、`proxypool:syncProgress`、`proxypool:coreDownloadProgress`。
 
 > 改代码后请跑 `npm test`，其中 `tests/unit/channels.test.js` 会做「UI 调用 ↔ preload 白名单 ↔ ipcMain.handle」三方静态一致性检查。
 
@@ -258,3 +259,34 @@ TCP 连接代理
 5. 取证类函数必须有**绝对时间上限**，不能只依赖 `socket.setTimeout`；
 6. `applyRegionFingerprint` 不得写 `profile.options`；
 7. 每个环境的通道端口必须唯一（41000-42999），释放环境时要回收端口。
+8. 统一管理窗口只改变「Chrome 窗口的显示位置」（Win32 子窗口嵌入），不得改变环境隔离：不重载页面、不重建进程、不动代理通道与指纹；关闭环境仍走 `launcher.closeAsync`（精确 user-data-dir 清理）。
+
+---
+
+## 10. 多环境统一管理窗口（v3.2）
+
+目标：多环境同时运行时可以合并到同一个管理器窗口管理（左侧环境栏 + 搜索 + 点击切换 + × 关闭），同时保持每个环境是独立原生 Chrome 进程（指纹 / 代理 / Cookie / 登录态全部不变）。
+
+### 规则
+
+- **单环境始终独立**：只启动一个环境（即使设置为「统一窗口管理」）时仍是独立顶层 Chrome 窗口，标题栏与最小化/最大化/关闭三个按钮正常可用。
+- **触发询问**：批量启动 ≥2 个环境，或已有环境在运行时再启动新环境，弹窗选择「独立窗口 / 统一窗口管理」，可勾选记住（`settings.multiEnvOpenMode`: `ask` | `separate` | `unified`，默认 `ask`）。
+- **合并**：选择统一窗口时，先把已运行的独立窗口隐藏并嵌入管理器（不刷新页面）。新环境统一启动前先准备好隐藏的管理器窗口，Chrome 以 `--keep-hidden` + 离屏窗口位置（`--window-position=-32000,-32000`）启动，隐藏启动器在它首次显示前用 `--embed-parent/--embed-rect` 直接把窗口转为管理器子窗口（去可见样式 + `SetParent`，先做这一步再做图标等可能阻塞的跨线程消息），完成 CDP 指纹注入与出口取证后管理器接管布局显示；1ms 采样验证无可见独立窗口。
+- **关闭到只剩最后一个环境**：自动 `detach` 还原为独立顶层窗口（恢复 `WS_OVERLAPPEDWINDOW` 标题栏与三个按钮，位置/大小取管理器窗口当前位置）并关闭管理器窗口。
+- **关闭管理器窗口**：原生弹窗四选一 —— 退出全部环境 / 最小化到后台 / 仅关闭当前环境 / 取消。
+- **遮罩**：Chrome 自绘在标签栏右上角的最小化/最大化/关闭按钮无法通过系统样式去掉，改为在管理器窗口内创建同色子窗口（`MirageMaskOverlay`，按 Chrome 标签栏采样色，140×41 DIP）盖住并拦截点击；Chrome 标签栏/地址栏/书签栏/多标签功能完整保留。
+
+### 实现
+
+- `src/shared/manager-window-cs.js` + `src/controller/window-host.js`：常驻 C# 窗口宿主（`mirage-window-host.exe`，运行期由系统 .NET Framework 编译缓存，零新依赖），stdin/stdout 行协议：`ATTACH`（去标题栏样式 → `SetParent` 到管理器窗口 → 定位 → 圆角裁切 → 采样标签栏颜色创建遮罩）、`SHOW/HIDE/FOCUS/RAISE/RESIZE`（`FOCUS/SHOW` 通过 `AttachThreadInput` 把键盘焦点交给嵌入 Chrome）、`DETACH`（清除圆角区域并还原顶层窗口）、`SHOWTOP`（回退显示独立窗口，离屏时自动居中）、`CLOSE`（向嵌入窗口发 `WM_CLOSE` 优雅退出）、`CLIENT/WINDOWRECT/INFO/FIND`；主循环每 ~16ms 执行 `EnforceLayout`（校验所有嵌入窗口位置/尺寸/期望显隐，移动时发送 `WM_CANCELMODE` 并归位，保持遮罩置顶贴合）与 `ScanNewWindows`（发现已托管进程的新顶层窗口、检测销毁窗口，输出 `EVENT NEWWIN/WINGONE`）。宿主主线程运行 `PeekMessage/DispatchMessage` 消息泵，保证遮罩正常绘制与拦截点击。
+- `src/controller/manager-window.js`：`ManagerWindow`（Electron 管理器窗口，`frame: true` + 隐藏菜单栏，preload 复用 `preload.js`，图标使用 `nativeImage`）；全部原生窗口操作经内部串行队列 `_enqueue` 执行，避免切换/布局/并入并发竞态；`prepareHiddenEmbed` / `releaseWindow` / `addEnv` / `switchTo` / `closeEnvById`（附加窗口只关该窗口）/ `handleChromeExit` / `_promoteLastInQueue` / `_onCloseRequested` / `setCollapsed`；布局通过宿主 `CLIENT` 取父客户区真实物理像素，叠加侧栏宽度（展开 220 / 折叠 64 DIP）与舞台留白 12+1 DIP，按显示器 `scaleFactor` 换算；宿主事件 `EVENT NEWWIN/WINGONE` 驱动新窗口并入与丢失处理，并通过 CDP `Target.getBrowserContexts/getTargets` 识别无痕（非默认 BrowserContext）窗口命名为「环境名 · 无痕」；窗口聚焦时 `RAISE` 保证 Chrome 与遮罩位于 Electron 渲染层之上。
+- `src/controller/chrome-launcher.js` + `src/shared/hidden-launch-cs.js`：隐藏启动器新增 `--keep-hidden` 与 `FRAME=<hwnd>` 输出；`launch()` 支持 `keepHidden` 并返回主窗口句柄；新增 `closeAsync()`（先发 `WM_CLOSE` 优雅退出、超时再强制清理，避免同步等待阻塞主进程）。
+- `src/controller/main.js`：`chrome:launch` 支持 `opts.unified`（隐藏启动 → 取证 → `manager.addEnv`，失败回退独立显示）；`chrome:close` / `launcher.onExit` 同步管理器；已运行环境再次启动时若在管理器中则切换过去；`manager:state/switch/closeEnv` IPC；退出/更新重启时 `manager.destroy()`。
+- `src/ui/manager.html|css|js`：左侧环境栏（顶部 logo/标题/折叠按钮、搜索框、环境列表：首字头像 + 名称/分组 + 分隔线 + 当前高亮 + × 关闭、底部计数与 GitHub 仓库入口按钮 `luo-sri/env-fingerprint` 点击走 `app:openRepo` 系统默认浏览器打开）；折叠态宽度 64px 仅显示首字头像，状态经 `manager:setSidebar` 持久化到 `settings.managerSidebarCollapsed` 并即时联动嵌入区域；右侧舞台为圆角卡片留白，与嵌入 Chrome 圆角裁切协调。
+- `src/controller/main.js` + `preload.js`：新增 `manager:setSidebar`；`chrome:incognito` 在管理器打开时改为离屏隐藏启动并 `manager.addEnv` 并入；`prepareHiddenEmbed` 在 `chrome:launch` 统一启动前调用并把 `embedParent/embedRect` 交给启动器。
+- `src/ui/index.html|css|js`：启动确认弹窗（`#launch-mode-modal`）、设置 → 常规「多环境打开方式」；`decideLaunchPlacement` 统一判定（单环境无其他运行环境 → 始终独立；启动中的环境也计入运行数，避免第一个还在启动时点第二个绕过弹窗）。
+- 任务栏图标协调（v3.2 第二轮）：隐藏启动器、应用内 watcher、常驻 guard 统一以窗口属性 `MirageIconStamp` 记录「图标路径 + 文件时间戳/大小」哈希，并在写入前用 `GetIconInfo` 校验当前 `WM_GETICON` 句柄有效；一致且有效则跳过 WM_SETICON，持有者退出导致句柄失效时任一存活守护自动补设，彻底消除跨进程句柄乒乓与失效图标回退（默认黑图标）。主进程 `app.setAppUserModelId('com.mirage.browserenv')` 与 `package.json build.appId`、安装快捷方式 `WinShell::SetLnkAUMI "${APP_ID}"` 对齐；主窗口/管理器/托盘图标用 `nativeImage.createFromPath` 内存加载。
+- 检测页连通性测试站点：`SITES` 更新为 Google / YouTube / Facebook / 亚马逊 / TikTok / 百度(ref) / ChatGPT / X (Twitter) / Microsoft(ref) / Bing(ref) / GitHub / Cloudflare(ref) / 1688国际站 / DeepSeek(domestic)，移除 Wikipedia / Netflix / Instagram；`verdict()` 的基础可达判定由 `siteState.baidu` 决定。
+- 首页打赏：`src/ui/index.html|css|js` 顶部栏 `#btn-donate`（位于 `#btn-github` 左侧）与 `#donate-modal`；内置收款码 `assets/donate-wechat.png` / `assets/donate-alipay.png`（`package.json build.files` 含 `assets/donate-*.png`），缺失时显示占位；图片加载成功用 `has-img` 切换为原图展示。
+- 开发模式任务栏图标：`src/controller/dev-shortcut.js` + `src/shared/shortcut-cs.js`——未打包运行时（`!app.isPackaged`）在 `initBackground` 中写入/刷新开始菜单 `指纹环境浏览器.lnk`（目标开发 `electron.exe` + 工作目录应用根 + 图标 `app-icon.ico` + `PKEY_AppUserModel_ID = com.mirage.browserenv`，C# 编译缓存 `mirage-shortcut.exe`，按 .lnk 字节内容判定是否最新）。原因：Windows 任务栏按钮图标按窗口 AUMID 解析同 AUMID 快捷方式图标，缺失时回退 exe 图标（electron.exe 为 Electron 默认黑色图标）。
+- 测试：`tests/integration/test-manager-window-e2e.js`（52 项，含 1ms 可见性采样验证新环境零闪现、外部移位防拖动与遮罩贴合、焦点交接、侧栏折叠持久化、CDP 新无痕窗口并入与关闭、`chrome:incognito` 并入）、`tests/unit/manager-window.test.js`（5 项静态契约，覆盖新增宿主/启动器/界面契约）；`tests/integration/helpers/win-ops.ps1` 与 `flash-sampler.ps1` 为 E2E 辅助脚本。

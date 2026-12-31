@@ -16,6 +16,7 @@ const channels = [
   'chrome:check', 'chrome:selectPath', 'chrome:openDownload', 'chrome:redetect', 'chrome:status',
   'window:minimize', 'window:close', 'window:maximize', 'window:isMaximized', 'window:closeAction',
   'settings:get', 'settings:set',
+  'manager:state', 'manager:switch', 'manager:closeEnv', 'manager:setSidebar',
   'util:readClipboard',
   'proxypool:get', 'proxypool:set', 'proxypool:saveManual', 'proxypool:test', 'proxypool:testAll', 'proxypool:probe', 'proxypool:reset', 'proxypool:sync', 'proxypool:cleanFailed',
   'proxypool:parseSubscription', 'proxypool:importSubscription', 'proxypool:importContent',
@@ -51,6 +52,9 @@ contextBridge.exposeInMainWorld('mirage', {
     }
     if (channel === 'window:closeAsk') {
       ipcRenderer.on('window:closeAsk', (e, data) => callback(data));
+    }
+    if (channel === 'manager:stateChanged') {
+      ipcRenderer.on('manager:stateChanged', (e, data) => callback(data));
     }
   }
 });

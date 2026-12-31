@@ -282,12 +282,15 @@ button { font-family: inherit; }
 }
 
 /* ==================== 卡片网格 ==================== */
+/* 6 列栅格：常规卡片占 2 列（一行 3 张）、半宽卡占 3 列（一行 2 张）、wide 占满整行 */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 16px;
   align-items: stretch;
 }
+.card { grid-column: span 2; }
+.card.half { grid-column: span 3; }
 .card {
   position: relative;
   display: flex;
@@ -306,6 +309,7 @@ button { font-family: inherit; }
   box-shadow: var(--shadow-hover);
 }
 .card.wide { grid-column: 1 / -1; }
+.card.half.wide { grid-column: 1 / -1; }
 .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .card-icon {
   width: 34px; height: 34px;
@@ -715,13 +719,19 @@ button { font-family: inherit; }
 .qn-item:hover .qn-open { background: var(--accent); color: var(--on-accent); }
 
 /* ==================== 响应式 ==================== */
+@media (max-width: 1060px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card, .card.half { grid-column: span 1; }
+  .card.wide, .card.half.wide { grid-column: 1 / -1; }
+  .card.qn { grid-column: 1 / -1; }
+}
 @media (max-width: 720px) {
   body { padding: 14px 12px 28px; }
   .hero { padding: 18px 16px 15px; border-radius: 18px; }
   .brand-mark { width: 42px; height: 42px; border-radius: 12px; }
   .brand-text h1 { font-size: 18px; }
   .brand-text p { max-width: 72vw; }
-  .grid { gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .grid { gap: 12px; grid-template-columns: 1fr; }
   .card { padding: 15px 14px 13px; }
   .chip span { max-width: 60vw; }
   .sites { grid-template-columns: 1fr; }
@@ -802,30 +812,8 @@ button { font-family: inherit; }
       <div class="hint">通过代理出口访问公网获取，反映网站看到的真实 IP</div>
     </section>
 
-    <!-- ==================== IP 纯净性评分（v3.1） ==================== -->
-    <section class="card wide" aria-labelledby="t-purity">
-      <div class="card-head">
-        <div class="card-icon ci-teal" aria-hidden="true">🛡️</div>
-        <div class="card-title">
-          <h2 id="t-purity">IP 纯净性评分 <span class="pill" id="purity-pill">待检测</span></h2>
-          <p class="card-sub">代理类型 · 风险情报 · 端口暴露 · 地理一致性</p>
-        </div>
-        <button id="btn-purity-refresh" class="btn" type="button" title="重新获取纯净性评分">
-          <span class="btn-ico" aria-hidden="true">↻</span>重测
-        </button>
-      </div>
-      <div class="card-body">
-        <div id="purity-card">
-          <div class="purity-loading"><span class="spinner"></span>等待出口 IP 后评估纯净性…</div>
-          <div class="skel-row"><span class="skel skel-k md"></span><span class="skel skel-v"></span></div>
-          <div class="skel-row"><span class="skel skel-k sm"></span><span class="skel skel-v md"></span></div>
-        </div>
-      </div>
-      <div class="hint">评估当前出口 IP 的匿名/机房特征、风险评分、开放端口及与浏览器环境的时区/语言一致性；仅将出口 IP 发送给公开 IP 情报源，不包含任何环境或账号数据。评分仅供风险参考，不代表目标站点的实际判定。</div>
-    </section>
-
     <!-- ==================== 快捷导航 ==================== -->
-    <section class="card" aria-labelledby="t-qn">
+    <section class="card qn" aria-labelledby="t-qn">
       <div class="card-head">
         <div class="card-icon ci-violet" aria-hidden="true">🧭</div>
         <div class="card-title">
@@ -858,27 +846,30 @@ button { font-family: inherit; }
       <div class="hint">点「打开」直接在新标签页访问；灰色 = 不可达；标注「通道」= 浏览器探测失败、经本地代理通道 CONNECT 验证可达。标注「参照」的站点为基础连通性参考，DeepSeek 为国内直连站点，均不计入海外全通判定。</div>
     </section>
 
-    <!-- ==================== 网络可用性 ==================== -->
-    <section class="card" aria-labelledby="t-net">
+    <!-- ==================== IP 纯净性评分（v3.1） ==================== -->
+    <section class="card wide" aria-labelledby="t-purity">
       <div class="card-head">
-        <div class="card-icon ci-cyan" aria-hidden="true">🔒</div>
+        <div class="card-icon ci-teal" aria-hidden="true">🛡️</div>
         <div class="card-title">
-          <h2 id="t-net">网络可用性</h2>
-          <p class="card-sub">基础三站点</p>
+          <h2 id="t-purity">IP 纯净性评分 <span class="pill" id="purity-pill">待检测</span></h2>
+          <p class="card-sub">代理类型 · 风险情报 · 端口暴露 · 地理一致性</p>
         </div>
+        <button id="btn-purity-refresh" class="btn" type="button" title="重新获取纯净性评分">
+          <span class="btn-ico" aria-hidden="true">↻</span>重测
+        </button>
       </div>
       <div class="card-body">
-        <div id="net-card">
-          <div class="row"><span class="k">通用网站<span class="k-host">example.com</span></span><span class="v" id="net-example"><span class="dot pending"></span>检测中…</span></div>
-          <div class="row"><span class="k">Google<span class="k-host">www.google.com</span></span><span class="v" id="net-google"><span class="dot pending"></span>检测中…</span></div>
-          <div class="row"><span class="k">YouTube<span class="k-host">www.youtube.com</span></span><span class="v" id="net-youtube"><span class="dot pending"></span>检测中…</span></div>
+        <div id="purity-card">
+          <div class="purity-loading"><span class="spinner"></span>等待出口 IP 后评估纯净性…</div>
+          <div class="skel-row"><span class="skel skel-k md"></span><span class="skel skel-v"></span></div>
+          <div class="skel-row"><span class="skel skel-k sm"></span><span class="skel skel-v md"></span></div>
         </div>
       </div>
-      <div class="hint">浏览器探测失败时自动重试，并经本地代理通道兜底验证</div>
+      <div class="hint">评估当前出口 IP 的匿名/机房特征、风险评分、开放端口及与浏览器环境的时区/语言一致性；仅将出口 IP 发送给公开 IP 情报源，不包含任何环境或账号数据。评分仅供风险参考，不代表目标站点的实际判定。</div>
     </section>
 
     <!-- ==================== 系统配置 ==================== -->
-    <section class="card" aria-labelledby="t-sys">
+    <section class="card half" aria-labelledby="t-sys">
       <div class="card-head">
         <div class="card-icon ci-rose" aria-hidden="true">🖥</div>
         <div class="card-title">
@@ -892,7 +883,7 @@ button { font-family: inherit; }
     </section>
 
     <!-- ==================== 浏览器指纹 ==================== -->
-    <section class="card" aria-labelledby="t-fp">
+    <section class="card half" aria-labelledby="t-fp">
       <div class="card-head">
         <div class="card-icon ci-slate" aria-hidden="true">🎨</div>
         <div class="card-title">
@@ -1275,7 +1266,7 @@ button { font-family: inherit; }
   }
 
   /* ==================== 探测策略 ==================== */
-  // 并发上限 4（站点 + 网络可用性共享同一池）；浏览器探测单次 10s；失败重试 1 次；
+  // 并发上限 4（站点探测共享同一池）；浏览器探测单次 10s；失败重试 1 次；
   // 仍失败则调用同源 /probe，由主进程经本地代理通道端口发起真实 CONNECT + TLS 请求兜底。
   var PROBE_CONCURRENCY = 6;
   var BROWSER_TIMEOUT = 6000;
@@ -1587,21 +1578,21 @@ button { font-family: inherit; }
 
   /* ==================== 连通性测试（实时测速） ==================== */
   var SITES = [
-    { key: 'example',   name: '通用网站',    url: 'https://example.com',       ref: true,  badge: 'E', color: '#64748b' },
-    { key: 'bing',      name: 'Bing',        url: 'https://www.bing.com',      ref: true,  badge: 'b', color: '#008373' },
-    { key: 'cloudflare',name: 'Cloudflare',  url: 'https://www.cloudflare.com',ref: true,  badge: 'C', color: '#f38020' },
-    { key: 'microsoft', name: 'Microsoft',   url: 'https://www.microsoft.com', ref: true,  badge: 'M', color: '#0078d4' },
-    { key: 'google',    name: 'Google',      url: 'https://www.google.com',    badge: 'G', color: '#4285f4' },
-    { key: 'youtube',   name: 'YouTube',     url: 'https://www.youtube.com',   badge: 'Y', color: '#ef4444' },
-    { key: 'chatgpt',   name: 'ChatGPT',     url: 'https://chatgpt.com',       badge: 'C', color: '#10a37f' },
-    // 国内可直连的 AI 站：只用于“快捷访问 + 可用性参考”，不计入海外全通判定
-    { key: 'deepseek',  name: 'DeepSeek',    url: 'https://chat.deepseek.com', domestic: true, badge: 'D', color: '#4d6bfe' },
-    { key: 'x',         name: 'X (Twitter)', url: 'https://x.com',             badge: 'X', color: '#0f172a' },
-    { key: 'instagram', name: 'Instagram',   url: 'https://www.instagram.com', badge: 'I', color: '#e1306c' },
-    { key: 'facebook',  name: 'Facebook',    url: 'https://www.facebook.com',  badge: 'F', color: '#1877f2' },
-    { key: 'wikipedia', name: 'Wikipedia',   url: 'https://en.wikipedia.org',  badge: 'W', color: '#54595d' },
-    { key: 'github',    name: 'GitHub',      url: 'https://github.com',        badge: 'G', color: '#24292f' },
-    { key: 'netflix',   name: 'Netflix',     url: 'https://www.netflix.com',   badge: 'N', color: '#e50914' }
+    // 按综合使用热度排序：ref=true 为基础连通性参考站点（不计入海外站点全通判定），domestic=true 为国内可直连参考站点
+    { key: 'google',    name: 'Google',      url: 'https://www.google.com',      badge: 'G', color: '#4285f4' },
+    { key: 'youtube',   name: 'YouTube',     url: 'https://www.youtube.com',     badge: 'Y', color: '#ef4444' },
+    { key: 'facebook',  name: 'Facebook',    url: 'https://www.facebook.com',    badge: 'F', color: '#1877f2' },
+    { key: 'amazon',    name: '亚马逊',      url: 'https://www.amazon.com',      badge: 'A', color: '#ff9900' },
+    { key: 'tiktok',    name: 'TikTok',      url: 'https://www.tiktok.com',      badge: 'T', color: '#111827' },
+    { key: 'baidu',     name: '百度',        url: 'https://www.baidu.com',       ref: true,  badge: '百', color: '#2932e1' },
+    { key: 'chatgpt',   name: 'ChatGPT',     url: 'https://chatgpt.com',         badge: 'C', color: '#10a37f' },
+    { key: 'x',         name: 'X (Twitter)', url: 'https://x.com',               badge: 'X', color: '#0f172a' },
+    { key: 'microsoft', name: 'Microsoft',   url: 'https://www.microsoft.com',   ref: true,  badge: 'M', color: '#0078d4' },
+    { key: 'bing',      name: 'Bing',        url: 'https://www.bing.com',        ref: true,  badge: 'b', color: '#008373' },
+    { key: 'github',    name: 'GitHub',      url: 'https://github.com',          badge: 'G', color: '#24292f' },
+    { key: 'cloudflare',name: 'Cloudflare',  url: 'https://www.cloudflare.com',  ref: true,  badge: 'C', color: '#f38020' },
+    { key: 'alibaba',   name: '1688国际站',  url: 'https://www.alibaba.com',     badge: '阿', color: '#ff6a00' },
+    { key: 'deepseek',  name: 'DeepSeek',    url: 'https://chat.deepseek.com',   domestic: true, badge: 'D', color: '#4d6bfe' }
   ];
   var siteState = {};
   var siteRunSeq = 0;
@@ -1724,7 +1715,7 @@ button { font-family: inherit; }
   function verdict() {
     var overseas = SITES.filter(function (s) { return !s.ref && !s.domestic; });
     var okOverseas = overseas.filter(function (s) { return siteState[s.key] && siteState[s.key].ok; }).length;
-    var refOk = !!(siteState.example && siteState.example.ok);
+    var refOk = !!(siteState.baidu && siteState.baidu.ok);
     var box = el('net-verdict');
     var badge = el('net-badge');
     var text, cls, short;
@@ -1741,7 +1732,7 @@ button { font-family: inherit; }
       cls = 'warn';
       short = '⚠ 只能普通网站';
     } else {
-      text = '✗ 连通用网站都不通，代理链路故障。请回控制器「检测 IP」看能否取到出口 IP，或换一个代理/节点';
+      text = '✗ 连百度都不通，代理链路故障。请回控制器「检测 IP」看能否取到出口 IP，或换一个代理/节点';
       cls = 'fail';
       short = '✗ 链路故障';
     }
@@ -1792,40 +1783,6 @@ button { font-family: inherit; }
           if (retest) retest.classList.remove('spinning');
         }
       });
-    });
-  }
-
-  /* ==================== 网络可用性（固定 3 行，只更新文本） ==================== */
-  var NET_TARGETS = [
-    { host: 'example.com', label: '通用网站', key: 'net-example' },
-    { host: 'www.google.com', label: 'Google', key: 'net-google' },
-    { host: 'www.youtube.com', label: 'YouTube', key: 'net-youtube' }
-  ];
-
-  function paintNet(t, r) {
-    var v = el(t.key);
-    if (!v) return;
-    if (r.ok) {
-      v.innerHTML = '<span class="dot ok"></span>可达 ' + esc(r.ms) + 'ms' + (r.via === 'channel' ? '<span class="tag-ch">通道</span>' : '');
-      v.title = r.via === 'channel'
-        ? '通道可达：浏览器探测失败，已由本地代理通道 CONNECT 验证' + (r.status ? '（HTTP ' + r.status + '）' : '') + '，耗时 ' + r.ms + ' ms'
-        : '浏览器探测可达，耗时 ' + r.ms + ' ms';
-    } else {
-      v.innerHTML = '<span class="dot fail"></span>不可达';
-      v.title = '浏览器探测（含重试）与本地代理通道探测均失败' + (r.error ? '：' + r.error : '');
-    }
-  }
-
-  function runNetCheck() {
-    NET_TARGETS.forEach(function (t) {
-      var v = el(t.key);
-      if (v) {
-        v.className = 'v';
-        v.innerHTML = '<span class="dot pending"></span>检测中…';
-        v.title = '';
-      }
-      probePool(function () { return probeTarget('https://' + t.host + '/'); })
-        .then(function (r) { paintNet(t, r); }, function () { paintNet(t, { ok: false, error: '探测异常' }); });
     });
   }
 
@@ -2054,8 +2011,7 @@ button { font-family: inherit; }
     // 注意：不能用 requestAnimationFrame 调度 —— 窗口在后台/被遮挡时 rAF 会暂停，
     // 检测页会一直停在"检测中"。用 setTimeout 保证后台窗口也能跑完检测。
     setTimeout(function () {
-      // 网络可用性先入队（3 个），站点探测紧随其后，共享并发探测池
-      runNetCheck();
+      // 站点连通性探测（原「网络可用性」三站点已并入此板块，不再重复探测）
       runSiteTest();
       fetchEgressIp().then(function (res) {
         if (res) {

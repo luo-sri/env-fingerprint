@@ -1,3 +1,41 @@
+## v3.2.0（2026-12-31 检测页布局调整与多环境统一管理窗口）
+
+> 用户向版本说明（Release Notes）在构建发布时生成；本版本尚未打包发布。
+
+### 1. 检测页面板布局调整
+- `src/ui/fp-panel.html`：
+  - 「快捷导航」上移至第一行，与「代理链路」「出口 IP」并排三卡；
+  - 删除「网络可用性」整块（HTML + `NET_TARGETS`/`paintNet`/`runNetCheck` 脚本与调用），其三个站点已包含在「连通性测试」中，首屏少发 3 个重复探测请求；
+  - 「IP 纯净性评分」保持全宽横向（四维并排），移动到原「网络可用性」位置（连通性测试下方、系统配置上方）；
+  - 卡片网格改为 6 列：常规卡占 2 列（一行 3 张）、`.card.half` 占 3 列（系统配置与浏览器指纹并排铺满末行）、`.card.wide` 占满整行；≤1060px 变两列且快捷导航整行，≤720px 单列。
+- `tests/unit/native-chrome.test.js` 新增布局顺序、网络可用性移除、半宽卡与网格静态断言。
+
+### 2. 多环境统一管理窗口（v3.2）
+- 启动选择：批量启动 ≥2 个环境或已有环境在运行时弹窗选择「独立窗口 / 统一窗口管理」，可勾选记住选择；设置 → 常规新增「多环境打开方式」（每次询问 / 每个环境独立窗口 / 统一窗口管理）。
+- 规则：只启动一个环境（即使设置为统一窗口）始终使用独立窗口；启动第二个环境时把已运行独立窗口一起合并进统一管理器窗口；关闭到只剩最后一个环境自动还原为独立顶层窗口并恢复三个按钮；管理器窗口关闭时弹窗四选一（退出全部环境 / 最小化到后台 / 仅关闭当前环境 / 取消）。
+- 原生窗口嵌入：新增 `src/shared/manager-window-cs.js`（C# 窗口宿主源码）、`src/controller/window-host.js`（编译缓存与常驻进程封装）、`src/controller/manager-window.js`（管理器窗口生命周期）：`SetParent` 嵌入原生 Chrome 窗口（去标题栏样式转 `WS_CHILD`）、按内容区尺寸同步、切换环境显隐、`DETACH` 还原；页面全程不刷新、不丢状态。
+- 遮罩：`MirageMaskOverlay` 子窗口（按 Chrome 标签栏采样色，140×41 DIP，位于当前环境 Chrome 右上角）盖住 Chrome 自绘的最小化/最大化/关闭三个按钮并拦截点击；保留标签栏/地址栏/书签栏与多标签功能。
+- 隐藏启动：`hidden-launch-cs.js` 新增 `--keep-hidden` 与 `FRAME=<hwnd>` 输出；`chrome-launcher.js` 支持 `keepHidden` 并返回窗口句柄；新增 `closeAsync()` 异步优雅关闭（先 `WM_CLOSE` 再兜底），避免关闭环境时阻塞主进程。
+- 管理器界面：`src/ui/manager.html|css|js` 左侧环境栏（搜索框按名称/分组过滤、环境列表、当前高亮、× 关闭、底部计数）；`preload.js` 新增 `manager:state/switch/closeEnv` 通道与 `manager:stateChanged` 事件；`main.js` 接入管理器生命周期、`chrome:launch` 的 `unified` 选项、已运行环境聚焦切换、退出清理；`index.html|css|js` 新增启动选择弹窗与设置项。
+- 测试：新增 `tests/integration/test-manager-window-e2e.js`（`npm run test:manager-e2e`，40 项）与 `tests/unit/manager-window.test.js`（5 项）。
+
+### 3. 问题修复与体验升级（第二轮）
+- **任务栏图标偶发黑默认图标**：根因是隐藏启动器 / 应用内 watcher / 常驻 guard 各自加载 HICON 并比较句柄，导致每 ~350–450ms 跨进程互相覆盖 WM_SETICON，且守护进程退出后留下失效句柄。改为窗口属性 `MirageIconStamp` + `GetIconInfo` 句柄有效性校验的统一协调（`hidden-launch-cs.js`、`chrome-icon.js`、`env-icon-guard-cs.js`）；主进程 AUMID 对齐 `com.mirage.browserenv` 与安装快捷方式写入 `WinShell::SetLnkAUMI`，主窗口/管理器/托盘图标统一改用 `nativeImage`。
+- **核实弹窗右侧贴边**：移除 `#verify-body` 覆盖 `.modal-body` 的 `padding-right: 4px`，恢复左右 22px 对称内边距。
+- **统一窗口启动新环境闪现**：隐藏启动器支持 `--embed-parent/--embed-rect` 预嵌入，并在做图标等同步消息前先离屏（`--window-position=-32000,-32000`）+ 去可见样式 + 改父，管理器宿主接管后恢复尺寸显示，1ms 采样零可见独立窗口。
+- **管理器嵌入窗口显示/拖动/遮罩**：宿主新增 `CLIENT/WINDOWRECT` 真实父客户区物理尺寸查询、圆角裁切（`SetWindowRgn`）、每 16ms 位置尺寸/显隐校正并发送 `WM_CANCELMODE` 终止拖动、遮罩持续置顶贴合；管理器所有窗口操作串行化排队，修复并发竞态与高 DPI/最大化布局。
+- **复制/键盘焦点失败**：宿主 `ForceFocus` 用 `AttachThreadInput` 跨线程把焦点交给嵌入 Chrome，切换环境后 Ctrl+C 等快捷键恢复。
+- **无痕/新窗口并入**：宿主发现已托管环境进程的可见顶层新窗口输出 `EVENT NEWWIN`（`WINGONE` 同步关闭），管理器通过 CDP `Target.getBrowserContexts/getTargets` 识别非默认上下文并作为「环境名 · 无痕」或「· 新窗口」附加条目嵌入；侧栏 × 关闭附加条目只关该窗口；`chrome:incognito` 在管理器打开时离屏隐藏启动后并入。
+- **管理器界面美化与侧栏折叠**：圆角卡片舞台留白 + 与嵌入窗口圆角匹配；侧栏环境头像首字、分隔线、GitHub 仓库固定入口（默认浏览器打开 `luo-sri/env-fingerprint`）；新增折叠按钮（`manager:setSidebar` IPC，宽度 64px 仅显示首字图标，默认展开并持久化 `managerSidebarCollapsed`）。
+- **检测页连通性测试站点**：通用网站改为百度并作为基础参考；新增亚马逊、TikTok、1688国际站（Facebook 保留）；移除 Wikipedia/Netflix/Instagram；按使用热度排序，同步判定文案与单测/E2E。
+- **首页打赏**：GitHub 图标左侧新增「打赏」文字按钮与弹窗（感谢文案、Star 精神食粮说明、微信/支付宝两个收款码图片位，内置 `assets/donate-wechat.png`、`assets/donate-alipay.png`，替换图片即换码、移除时显示占位）。
+- **开发模式任务栏图标修复**：桌面启动脚本以 electron.exe 运行时，窗口 AUMID 在系统里没有对应快捷方式，任务栏回退为 Electron 默认黑色图标。新增 `src/controller/dev-shortcut.js` + `src/shared/shortcut-cs.js`（C# 写入带 PKEY_AppUserModel_ID 与图标的开始菜单快捷方式，按内容字节判定是否已最新），在未打包运行的后台初始化中异步补齐；已实测 `shell:AppsFolder\com.mirage.browserenv` 能解析到应用图标。安装版 exe 内嵌应用图标 + 安装器写入 AUMID 快捷方式，不受影响。
+- **设置 → 联系客服**：QQ 号一行改为居中显示（`support-qq-row`），左右与面板中心对齐。
+
+### 4. 验证
+- `npm test`：**180/180**；`test:manager-e2e`：**52/52**；`test:purity-e2e`：12/12；`test:v30-ui-e2e`：15/15（含打赏收款码渲染与客服 QQ 居中）；`test:ipc-e2e`：14/14；`test:chrome-e2e`：17/17；`test:v30-e2e`：41/41；`test:icon-guard-e2e`：12/12 全部通过。
+- 说明：本版本按要求暂未构建安装包与推送仓库。
+
 ## v3.1.0（2026-12-31 检测页新增 IP 纯净性评分板块）
 
 > 用户向版本说明见 [RELEASE_NOTES_3.1.0.md](RELEASE_NOTES_3.1.0.md)。

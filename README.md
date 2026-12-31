@@ -1,6 +1,6 @@
 # 指纹环境浏览器
 
-![version](https://img.shields.io/badge/version-3.1.0-blue)
+![version](https://img.shields.io/badge/version-3.2.0-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![browser](https://img.shields.io/badge/browser-Google%20Chrome-4285F4)
 ![kernel](https://img.shields.io/badge/mihomo-内置代理内核-FF6B35)
@@ -55,7 +55,7 @@
 
 - **一个环境 = 一个原生 Google Chrome 实例**：直接启动本机安装的 Google Chrome，使用完整原生界面与全部原生能力（多标签页、多窗口、书签栏、扩展管理、下载管理、密码管理、开发者工具与全部系统快捷键），不套用自绘浏览器外壳。
 - **进程与数据强隔离**：每个环境使用独立的 `--user-data-dir`（`chrome-profiles/<环境ID>`）与独立进程，Cookie、缓存、LocalStorage、书签、扩展与登录态互不共享。不同环境可同时运行并互不影响，删除环境时自动关闭对应 Chrome 进程并清理其数据目录。
-- **独立任务栏图标（零闪现 + 跨身份持久保持 + 脱离主程序常驻守护）**：环境浏览器窗口在 Windows 任务栏显示本应用图标。启动时先以隐藏状态创建主窗口、写入应用图标后再显示；同时为每个环境窗口写入独立的 AppUserModelID 与 RelaunchIconResource 并持续巡检恢复。除应用内看护外，还内置**独立无窗口图标守护程序**（首次同步后写入当前用户 `HKCU` 开机自启，免 UAC，卸载时自动移除自启与后台进程）——即使不打开本应用，直接双击运行环境数据目录里的 `chrome.exe` 或环境目录内的 `环境浏览器.lnk` 快捷方式，任务栏同样显示本应用图标并保持独立 AUMID 分组；登录账号、访客窗口或个人资料窗口也不会回落为原生 Chrome 图标，不影响日常 Chrome。
+- **独立任务栏图标（零闪现 + 跨身份持久保持 + 脱离主程序常驻守护 + 防回退）**：环境浏览器窗口在 Windows 任务栏显示本应用图标。启动时先以隐藏状态创建主窗口、写入应用图标后再显示；同时为每个环境窗口写入独立的 AppUserModelID 与 RelaunchIconResource。隐藏启动器、应用内看护与**独立无窗口图标守护程序**（首次同步后写入当前用户 `HKCU` 开机自启，免 UAC，卸载时自动移除自启与后台进程）统一按「图标戳 + 句柄有效性」协调：不再跨进程反复争抢 WM_SETICON，也不会在持有者退出后留下失效图标（避免任务栏偶发变回默认黑图标）；应用窗口/托盘统一用 NativeImage 加载图标，应用 AUMID 与安装快捷方式 AUMID 对齐。即使不打开本应用，直接双击运行环境数据目录里的 `chrome.exe` 或环境目录内的 `环境浏览器.lnk` 快捷方式，任务栏同样显示本应用图标并保持独立 AUMID 分组。
 - **默认免登录收藏与书签栏展开**：默认使用免登录的本地 `Default` Profile（无需登录 Google 账号即可直接用星标收藏网站与本地功能），自动展开书签栏，首次收藏默认落入「书签栏」目录；同时抑制 Chrome 工具栏「登录 Chrome？」等登录推广提示，用户仍可自主选择手动登录。
 - **自动打开 IP 检测首页**：启动后自动打开内置的 IP 与指纹检测页（本地回环 HTTP 服务提供，绕过代理直连，确保面板自身始终可达）；环境已在运行时再次点击「启动」会将该窗口聚焦到前台，不重复创建进程。
 
@@ -75,6 +75,11 @@
 - **备份与迁移（`.miragebak`）**：可导出全部或已选环境的配置（名称、分组、备注、指纹种子、代理配置与可选代理池）；支持口令加密（scrypt + AES-256-GCM，随机 salt/IV 与完整性认证）。备份不包含 Cookie、缓存与任何明文代理密码，导入时始终创建新环境、不覆盖现有环境。
 - **Cookie 导入导出与清除**：运行中的环境可通过「环境工具」导出通用 Cookie JSON（兼容常见 Cookie 扩展字段），在另一环境导入迁移登录态，或一键清除本环境全部 Cookie；导入时严格校验域名、路径、SameSite 与过期时间。
 - **复制环境**：一键复制代理、分组、选项与备注，同时生成全新的种子、机器码与指纹（不复用原身份）。
+- **多环境统一管理窗口（v3.2）**：同时启动多个环境或已有环境在运行时，弹窗选择「独立窗口」或「统一窗口管理」，可勾选记住选择（设置 → 常规 可随时修改）。单个环境始终以独立窗口启动；启动第二个环境时才把已运行窗口一起合并进统一管理器窗口：左侧环境栏（搜索、点击切换、× 关闭、当前高亮、环境间分隔线、可折叠为仅首字图标、底部 GitHub 仓库入口点击跳转默认浏览器），右侧为嵌入的原生 Chrome 窗口（保留标签栏/地址栏/书签栏，仅遮住 Chrome 自绘的最小化/最大化/关闭按钮且不可点击；圆角边框卡片式舞台与侧栏协调统一）。
+- **统一窗口体验细节**：新环境在屏幕外隐藏启动并在 Chrome 首次显示前预嵌入管理器，无独立窗口闪现；嵌入窗口固定不可拖动（宿主周期校正 + 取消移动循环），遮罩持久置顶随窗口缩放贴合；切换环境后键盘焦点真正交给 Chrome（Ctrl+C 等复制/快捷键正常）；环境内新建窗口（Ctrl+N 与 Ctrl+Shift+N 无痕窗口）自动并入管理器为「环境名 · 无痕 / 新窗口」附加条目，应用内无痕环境在管理器打开时同样并入；任务栏只显示一个管理器窗口；每个环境仍是独立进程、独立指纹与代理，合并/切换/还原全程不刷新页面、不丢登录态；关闭到只剩最后一个环境/窗口时自动还原为独立顶层窗口并恢复三个按钮。关闭管理器窗口时弹窗选择：退出全部环境 / 最小化到后台 / 仅关闭当前环境 / 取消。
+- **顶部打赏入口**：主界面 GitHub 图标左侧提供「打赏」按钮，弹窗感谢支持并说明 Star 收藏也是精神食粮，内置微信 / 支付宝收款码（`assets/donate-wechat.png`、`assets/donate-alipay.png`；若替换或移除图片会自动切换为占位样式）。
+- **开发模式任务栏图标一致**：未打包直接以 electron.exe 运行时，应用会在后台写入一条带相同 AppUserModelID 与应用图标的开始菜单快捷方式，任务栏按该标识解析到应用图标，不再回退为 Electron 默认黑色图标（安装版/便携版仍由安装器写入快捷方式，exe 内嵌应用图标）。
+- **连通性测试站点**：按综合使用热度排序，包含 Google、YouTube、Facebook、亚马逊、TikTok、百度（基础参考站点）、ChatGPT、X、Microsoft、Bing、GitHub、Cloudflare、1688国际站、DeepSeek；已移除 Wikipedia、Netflix、Instagram。
 - **安全加固**：检测页本机 HTTP 服务增加 Host / `Sec-Fetch-Site` / Origin 同源校验与代理端口白名单，拒绝恶意网页借道访问本地接口；控制器界面启用 CSP、渲染沙箱、禁止外部导航与新窗口；应用内更新下载完成后校验文件大小与 GitHub Release 公布的 SHA-256（digest）。
 
 ### 代理与订阅（内置 mihomo 内核）
@@ -183,10 +188,13 @@ src/
 │   ├── manual-proxy.js / proxy-schemes.js(shared)         # 手动代理增删改与 6 协议解析、Chrome 代理参数映射
 │   ├── backup.js / cookie-utils.js / panel-guard.js       # 加密备份格式、Cookie 规范化与检测页同源守卫
 │   ├── purity.js          # 出口 IP 纯净性评分（四源情报聚合、10 分钟缓存、四维评分与降级）
+│   ├── dev-shortcut.js    # 未打包运行为任务栏图标解析补齐同 AUMID 开始菜单快捷方式
+│   ├── manager-window.js  # 多环境统一管理窗口（管理器窗口、原生 Chrome 嵌入/切换/关闭/独立化、关闭四选弹窗）
+│   ├── window-host.js     # 原生窗口宿主（常驻子进程，attach/detach/resize/show/hide/focus/遮罩）
 │   ├── profile-manager.js / store.js / secrets.js         # 环境配置、复制/导入与 DPAPI 加密存储
 │   └── updater.js     # GitHub Release 自动更新与更新包 SHA-256 完整性校验
-├── ui/                # 控制器界面（index.html/css/js、i18n.js）与检测页（fp-panel.html）
-└── shared/            # 指纹生成与注入引擎（fp-data.js / fp-gen.js / fp-script.js）
+├── ui/                # 控制器界面（index.html/css/js、i18n.js）、检测页（fp-panel.html）与多环境管理侧栏（manager.html/css/js）
+└── shared/            # 指纹生成与注入引擎（fp-data.js / fp-gen.js / fp-script.js）与窗口宿主 C# 源码（manager-window-cs.js）
 resources/             # 内置 mihomo 资源与 NSIS 自定义安装/卸载脚本
 scripts/               # 内核下载、发布推送与 Release 文案检查脚本
 tests/                 # 单元测试与端到端集成测试
@@ -275,14 +283,15 @@ Chrome 的 `--proxy-server` 参数不支持内嵌账号密码。应用对带认�
 常用开发命令：
 
 ```bash
-npm test                     # 单元测试（当前 171 项全部通过）
+npm test                     # 单元测试（当前 180 项全部通过）
 npm run check:release-notes  # 校验 Release 说明格式与敏感信息红线
 npm run check:public-push    # 推送前检查公开仓库边界与敏感信息
 npm run test:proxy-protocols # 六种代理协议出口取证、认证、远程 DNS 与中继透传集成测试（本地 mock）
 npm run test:manual-proxy-ui-e2e # 代理池手动添加弹窗真实 Electron UI 点击流端到端测试
 npm run test:v30-e2e         # v3.0 指纹 E2E（headless Chrome：Worker/跨站 iframe/WebGPU/体检/Cookie）
-npm run test:v30-ui-e2e      # v3.0 新界面 Electron E2E（批量/搜索/备份弹窗/复制环境/体检报告）
+npm run test:v30-ui-e2e      # v3.0 新界面 Electron E2E（15 项：批量/搜索/备份弹窗/复制环境/体检报告/核实弹窗间距/打赏弹窗/QQ 行居中）
 npm run test:purity-e2e      # v3.1 IP 纯净性评分面板 E2E（headless Chrome：首屏非阻塞/渲染/重测/失败重试）
+npm run test:manager-e2e     # v3.2 多环境统一管理窗口 E2E（真实 Electron + Chrome，52 项：弹窗/合并/遮罩/切换/关闭四选/独立化/无闪现/防拖动/焦点/折叠/无痕并入）
 npm run test:icon-guard-e2e  # 脱离主程序的常驻图标守护与目录快捷方式任务栏图标端到端测试
 npm run test:chrome-e2e      # 原生 Chrome 组件级端到端测试（真实启动 Chrome）
 npm run test:identity-e2e    # 免登录默认身份、书签收藏与跨身份任务栏图标持久化端到端测试

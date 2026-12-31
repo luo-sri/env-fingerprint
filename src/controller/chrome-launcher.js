@@ -330,6 +330,11 @@ class ChromeLauncher {
     }
     if (proxyArg) args.push(proxyArg);
 
+    // 统一窗口先隐藏启动：Chrome 启动早期会自行显示首窗口，先让其出现在屏幕外（随后隐藏启动器隐藏/预嵌入到管理器），
+    // 避免任何可见的独立窗口/桌面闪现；管理器接管后由宿主重新设置尺寸位置，回退独立显示时宿主 SHOWTOP 会把窗口移回屏幕内
+    if (opts.keepHidden) {
+      args.push('--window-position=-32000,-32000', '--window-size=640,480');
+    }
     if (opts.incognito) args.push('--incognito');
     if (opts.headless) args.push('--headless=new'); // 仅测试/自动化使用：不创建任何可见窗口，不影响前台办公
 
@@ -352,21 +357,24 @@ class ChromeLauncher {
 
     let child = null;
     let browserPid = 0;
+    let frameHwndPromise = null;
     const spawnDirect = () => spawn(this.chromePath, args, {
       detached: false, stdio: 'ignore', windowsHide: !!opts.headless
     });
 
     // 优先走「SW_HIDE 隐藏创建 → WM_SETICON → ShowWindow 显示」的确定性零闪现启动器；headless 直接无窗口启动
+    // keepHidden：统一管理窗口模式，先保持隐藏，待嵌入管理器窗口后再显示（避免闪一下独立窗口）
     if (opts.headless) {
       child = spawnDirect();
     } else {
       try {
-        const hl = this.iconManager.launchHidden(this.chromePath, args);
+        const hl = this.iconManager.launchHidden(this.chromePath, args, { keepHidden: !!opts.keepHidden, embedParent: opts.embedParent || 0, embedRect: opts.embedRect || null });
         child = hl.child;
+        frameHwndPromise = hl.frameHwndPromise;
         hl.browserPidPromise.then((bp) => {
           if (bp && bp > 0) browserPid = bp;
         }).catch(() => {});
-        this.logger.info('已使用隐藏窗口启动器拉起 Chrome', { profileId: profile.id, helperPid: child.pid });
+        this.logger.info('已使用隐藏窗口启动器拉起 Chrome', { profileId: profile.id, helperPid: child.pid, keepHidden: !!opts.keepHidden });
       } catch (e) {
         this.logger.warn('隐藏窗口启动器不可用，回退直接启动', { err: String(e && e.message || e) });
         child = spawnDirect();
@@ -382,10 +390,16 @@ class ChromeLauncher {
       pid: browserPid || child.pid,
       browserPid: 0,
       helperPid: child.pid,
+      frameHwndPromise,
+      hwnd: 0,
+      embedded: false,
       closing: false,
       exitNotified: false,
       headless: !!opts.headless
     };
+    if (frameHwndPromise) {
+      frameHwndPromise.then((h) => { if (h && h > 0 && this.instances.get(profile.id) === instance) instance.hwnd = h; }).catch(() => {});
+    }
     this.instances.set(profile.id, instance);
 
     const bindBrowserPid = () => {
@@ -465,11 +479,19 @@ class ChromeLauncher {
 
     this.logger.info('Chrome CDP 就绪', { profileId: profile.id, port, browser: cdpInfo.Browser });
 
+    // 统一管理窗口模式：等待主窗口句柄（隐藏启动器在窗口创建后立即输出 FRAME=）
+    let hwnd = instance.hwnd || 0;
+    if (!hwnd && frameHwndPromise && !opts.headless) {
+      try { hwnd = await Promise.race([frameHwndPromise, new Promise((r) => setTimeout(() => r(0), 4000))]) || 0; } catch (e) { hwnd = 0; }
+      if (hwnd) instance.hwnd = hwnd;
+    }
+
     return {
       port,
       wsEndpoint: cdpInfo.webSocketDebuggerUrl,
       profileId: profile.id,
-      pid: instance.browserPid || instance.pid
+      pid: instance.browserPid || instance.pid,
+      hwnd
     };
   }
 
@@ -500,6 +522,40 @@ class ChromeLauncher {
     try { killProcessesForUserDataDir(inst.userDataDir, 10000); } catch (e) {}
     if (!inst.headless) this.iconManager.removeTarget(inst.userDataDir);
 
+    if (inst.ephemeral) {
+      const t = setTimeout(() => rmrf(inst.userDataDir), 2000);
+      if (t.unref) t.unref();
+    }
+    return true;
+  }
+
+  /**
+   * 异步优雅关闭（不阻塞主进程事件循环）：先发 WM_CLOSE 让 Chrome 落盘退出，超时再强制清理。
+   * 供统一管理窗口关闭环境使用，避免同步等待期间界面卡顿。
+   */
+  async closeAsync(profileId) {
+    const inst = this.instances.get(profileId);
+    if (!inst || inst.closing) return false;
+    inst.closing = true;
+    if (this.instances.get(profileId) === inst) this.instances.delete(profileId);
+    const child = inst.process;
+    const waitExit = new Promise((resolve) => {
+      if (!child || child.exitCode !== null) return resolve(true);
+      let done = false;
+      const finish = (v) => { if (!done) { done = true; resolve(v); } };
+      child.once('exit', () => finish(true));
+      setTimeout(() => finish(false), 1600).unref();
+    });
+    try { this.iconManager.requestGracefulClose([inst.browserPid, inst.pid], 0); } catch (e) {}
+    const exited = await waitExit;
+    if (!exited) {
+      const killPids = new Set([inst.browserPid, inst.pid, inst.process && inst.process.pid, inst.helperPid].filter(p => p && p > 0));
+      for (const p of killPids) {
+        try { execFileSync('taskkill.exe', ['/PID', String(p), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 8000 }); } catch (e) {}
+      }
+      try { killProcessesForUserDataDir(inst.userDataDir, 10000); } catch (e) {}
+    }
+    if (!inst.headless) { try { this.iconManager.removeTarget(inst.userDataDir); } catch (e) {} }
     if (inst.ephemeral) {
       const t = setTimeout(() => rmrf(inst.userDataDir), 2000);
       if (t.unref) t.unref();

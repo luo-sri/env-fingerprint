@@ -26,6 +26,9 @@ const backup = require('./backup');
 const cookieUtils = require('./cookie-utils');
 const panelGuard = require('./panel-guard');
 const purity = require('./purity');
+const { ManagerWindow } = require('./manager-window');
+const { WindowHost } = require('./window-host');
+const devShortcut = require('./dev-shortcut');
 
 // 环境检测面板（由本地 HTTP 服务提供，避免 file:// 下 fetch 受限，且能携带校验参数）
 const FP_PANEL_FILE = path.join(__dirname, '..', 'ui', 'fp-panel.html');
@@ -45,7 +48,8 @@ function shouldDisableGpu() {
 if (shouldDisableGpu()) app.disableHardwareAcceleration();
 
 // 设置 Windows 应用 ID，确保主控制器任务栏图标正确显示
-app.setAppUserModelId('com.mirage.browser');
+// 与 electron-builder 的 appId / 安装快捷方式 AUMID 保持一致，避免任务栏无法关联快捷方式图标而回退为默认图标
+app.setAppUserModelId('com.mirage.browserenv');
 
 // ---- 代理地区 → 时区 + 语言 映射（确保 IP 地理位置与浏览器指纹一致）----
 const REGION_FP_MAP = {
@@ -78,6 +82,7 @@ let settingsStore = null;
 let syncProxyPool = null; // doProxySync 引用（供定时自动同步调用）
 let autoSyncTimer = null;
 let proxyCore = null; // 内置代理内核（mihomo）
+let manager = null; // 多环境统一管理窗口（v3.2）
 let channels = null;  // 每环境独立代理通道管理器
 let relay = null;     // 需要认证的明文代理 → 本地中继
 let subscriptionText = null; // 已导入的订阅 YAML 原文（供内核启动/重启）
@@ -957,9 +962,21 @@ async function initComponents() {
   await startPanelServer();
   logger.info('环境检测面板服务已启动', { port: panelPort });
 
+  // 多环境统一管理窗口（v3.2）：原生 Chrome 窗口嵌入管理器窗口，单环境始终保持独立窗口
+  manager = new ManagerWindow({
+    logger, dataDir,
+    iconPath: path.join(__dirname, '..', '..', 'app-icon.ico'),
+    profiles, launcher, settingsStore,
+    closeEnv: async (profileId) => {
+      try { if (cdp) cdp.disconnect(profileId); } catch (e) {}
+      try { await launcher.closeAsync(profileId); } catch (e) {}
+    }
+  });
+
   // Chrome 退出时断开对应 CDP 连接并通知 UI 更新状态
   launcher.onExit = (profileId) => {
     try { if (cdp) cdp.disconnect(profileId); } catch (e) {}
+    try { if (manager) manager.handleChromeExit(profileId).catch(() => {}); } catch (e) {}
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('chrome:exited', profileId);
     }
@@ -1019,6 +1036,12 @@ function scheduleEnvIconTargetsSync(delayMs) {
  * 旧实现 app.whenReady 里 await 完这些才 createWindow → 启动白屏等 2-5 秒。
  */
 async function initBackground() {
+  // 开发模式（未打包，如桌面脚本以 electron.exe 运行）：补齐/刷新同 AUMID 的开始菜单快捷方式。
+  // Windows 任务栏按「窗口 AUMID → 同 AUMID 快捷方式图标」解析，缺少时回退为 Electron 默认黑色图标
+  try {
+    if (!app.isPackaged) devShortcut.ensureDevShortcut(logger, getDataDir(), { isPackaged: false });
+  } catch (e) {}
+
   // 异步同步持久任务栏图标守护（含独立 WinExe 守护、开机自启与环境目录快捷方式），避开窗口首帧
   scheduleEnvIconTargetsSync(1200);
 
@@ -1119,6 +1142,16 @@ async function initBackground() {
   logger.info('后台初始化完成');
 }
 
+/** 加载应用图标为 NativeImage（Windows 任务栏/窗口图标统一走内存图标，避免路径/asar 解析失败回退默认图标） */
+function loadAppIcon() {
+  try {
+    const p = path.join(__dirname, '..', '..', 'app-icon.ico');
+    const img = nativeImage.createFromPath(p);
+    if (img && !img.isEmpty()) return img;
+  } catch (e) {}
+  return null;
+}
+
 function createWindow() {
   const settings = settingsStore ? settingsStore.read('settings', {}) : {};
   const theme = settings.theme || 'auto';
@@ -1155,7 +1188,7 @@ function createWindow() {
     maximized: false,
     fullscreen: false,
     show: false,
-    icon: path.join(__dirname, '..', '..', 'app-icon.ico'),
+    icon: loadAppIcon() || path.join(__dirname, '..', '..', 'app-icon.ico'),
     backgroundColor: theme === 'dark' ? '#1e1e2e' : '#f5f5f7',
     webPreferences: {
       contextIsolation: true,
@@ -1225,18 +1258,19 @@ function handleCloseRequest() {
 
 /** 彻底退出应用时清理（与 tray 退出、更新重启一致） */
 function cleanupBeforeQuit() {
+  if (manager) { try { manager.destroy(); } catch (e) {} }
   if (cdp) { for (const id of [...cdp.connections.keys()]) cdp.disconnect(id); }
   if (launcher) launcher.closeAll();
 }
 
 function createTray() {
-  const iconPath = path.join(__dirname, '..', '..', 'app-icon.ico');
-  const icon = nativeImage.createFromPath(iconPath);
-  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+  const icon = loadAppIcon();
+  tray = new Tray(icon || nativeImage.createEmpty());
   const contextMenu = Menu.buildFromTemplate([
     { label: '显示主窗口', click: () => { if (mainWindow) mainWindow.show(); } },
     { type: 'separator' },
     { label: '退出', click: () => {
+      if (manager) { try { manager.destroy(); } catch (e) {} }
       if (cdp) { for (const id of cdp.connections.keys()) cdp.disconnect(id); }
       if (launcher) launcher.closeAll();
       if (mainWindow) { mainWindow.removeAllListeners('close'); mainWindow.close(); }
@@ -2321,6 +2355,17 @@ function setupIpc() {
     }
   });
 
+  /** 统一窗口并入失败时的回退：把隐藏启动的独立窗口正常显示出来（不卡在隐藏状态） */
+  async function revealStandaloneWindow(hwnd) {
+    try {
+      if (!hwnd) return;
+      const tmpHost = new WindowHost('0', { logger, dataDir: getDataDir() });
+      await tmpHost.start();
+      await tmpHost.showTop(hwnd).catch(() => {});
+      tmpHost.close();
+    } catch (e) { logger.warn('回退显示独立窗口失败', { err: String(e) }); }
+  }
+
   // 启动 Chrome（v2.4：一环境一独立代理通道 + 出口 IP 取证 + 不允许静默降级直连）
   ipcMain.handle('chrome:launch', async (e, profileId, opts) => {
     try {
@@ -2329,9 +2374,13 @@ function setupIpc() {
       const existing = launcher.get(profileId);
       if (existing) {
         // 已在运行：只把已有原生 Chrome 窗口聚焦到前台，不打断用户当前浏览
-        try { launcher.focusWindow(profileId); } catch (e) {}
-        try { cdp.bringToFront(existing.port).catch(() => {}); } catch (e) {}
-        return { ok: true, alreadyRunning: true, port: existing.port, activeProxy: getActiveProxy(profile) };
+        if (manager && manager.has(profileId)) {
+          try { await manager.switchTo(profileId); } catch (e) {}
+        } else {
+          try { launcher.focusWindow(profileId); } catch (e) {}
+          try { cdp.bringToFront(existing.port).catch(() => {}); } catch (e) {}
+        }
+        return { ok: true, alreadyRunning: true, port: existing.port, activeProxy: getActiveProxy(profile), unified: !!(manager && manager.has(profileId)) };
       }
 
       // 本机 IP 查询与代理准备并行（共享缓存 + 并发去重）
@@ -2358,7 +2407,24 @@ function setupIpc() {
 
       // ---------- 2. 启动原生 Chrome（先 about:blank → CDP autoAttach 注入就绪 → 再导航到检测页）----------
       const targetPanelUrl = (opts && opts.url) ? opts.url : getFpPanelUrl(profile);
+      const unifiedRequested = !!(opts && opts.unified);
       const launchOpts = Object.assign({}, opts || {}, { initialBlank: true });
+      // 统一管理窗口：先准备好隐藏的管理器窗口，并在 Chrome 首次显示前由隐藏启动器预嵌入为子窗口，
+      // 避免出现独立窗口/任务栏按钮闪现；取证完成后管理器只需接管布局与显示
+      if (unifiedRequested) {
+        launchOpts.keepHidden = true;
+        try {
+          if (manager) {
+            const prep = await manager.prepareHiddenEmbed();
+            if (prep && prep.parentHwnd) {
+              launchOpts.embedParent = prep.parentHwnd;
+              launchOpts.embedRect = prep.rect;
+            }
+          }
+        } catch (prepErr) {
+          logger.warn('统一窗口预嵌入准备失败，使用保持隐藏启动', { profileId, err: String(prepErr && prepErr.message || prepErr) });
+        }
+      }
 
       const tLaunch = Date.now();
       const result = await launcher.launch(profile, launchOpts);
@@ -2454,10 +2520,34 @@ function setupIpc() {
         await cdp.ensurePanelPage(result.port, targetPanelUrl).catch(() => {});
       }
 
+      // ---------- 6. 统一管理窗口：把本环境（以及已在运行的独立窗口）并入管理器 ----------
+      let unifiedAttached = false;
+      if (unifiedRequested) {
+        try {
+          await manager.addEnv(profileId, result.hwnd || 0);
+          unifiedAttached = true;
+        } catch (attachErr) {
+          logger.warn('并入统一管理窗口失败，回退为独立窗口显示', { profileId, err: String(attachErr && attachErr.message || attachErr) });
+          try {
+            let hwnd = result.hwnd || 0;
+            if (!hwnd) {
+              const inst = launcher.get(profileId);
+              hwnd = inst && inst.hwnd ? inst.hwnd : 0;
+            }
+            if (hwnd) {
+              try { await manager.releaseWindow(hwnd); } catch (relErr) { logger.warn('释放预嵌入窗口失败', { err: String(relErr) }); }
+              const inst2 = launcher.get(profileId);
+              if (inst2) { inst2.embedded = false; }
+            }
+          } catch (fallbackErr) { logger.warn('回退显示独立窗口失败', { err: String(fallbackErr) }); }
+        }
+      }
+
       logger.info('环境启动完成', {
         profileId, port: result.port, kind: prepared.kind, node: prepared.node,
         egressIp: browserIp, localIp, fingerprint: verifyResult ? verifyResult.matched : null,
-        external: externalCheck ? externalCheck.ok : null
+        external: externalCheck ? externalCheck.ok : null,
+        unified: unifiedAttached
       });
 
       return {
@@ -2471,6 +2561,8 @@ function setupIpc() {
         localIp,
         netCheck,
         externalCheck,
+        unified: unifiedAttached,
+        manager: manager ? manager.statePayload() : null,
         profile: profiles._public(profile)
       };
     } catch (err) {
@@ -2485,7 +2577,31 @@ function setupIpc() {
   ipcMain.handle('chrome:close', (e, profileId) => {
     cdp.disconnect(profileId);
     launcher.close(profileId);
+    if (manager && manager.has(profileId)) {
+      try { manager.handleChromeExit(profileId).catch(() => {}); } catch (e2) {}
+    }
     return { ok: true };
+  });
+
+  // 多环境统一管理窗口（v3.2）
+  ipcMain.handle('manager:state', () => (manager ? manager.statePayload() : { open: false, envs: [], activeId: null, count: 0 }));
+  ipcMain.handle('manager:switch', async (e, profileId) => {
+    try {
+      if (!manager) return { ok: false, error: '管理窗口未初始化' };
+      return await manager.switchTo(profileId);
+    } catch (err) { return { ok: false, error: String(err) }; }
+  });
+  ipcMain.handle('manager:closeEnv', async (e, profileId) => {
+    try {
+      if (!manager) return { ok: false, error: '管理窗口未初始化' };
+      return await manager.closeEnvById(profileId);
+    } catch (err) { return { ok: false, error: String(err) }; }
+  });
+  ipcMain.handle('manager:setSidebar', async (e, collapsed) => {
+    try {
+      if (!manager) return { ok: false, error: '管理窗口未初始化' };
+      return await manager.setCollapsed(!!collapsed);
+    } catch (err) { return { ok: false, error: String(err) }; }
   });
 
   // 查询运行状态
@@ -2624,7 +2740,12 @@ function setupIpc() {
         return { ok: false, error: prepared.error, needSubscription: !!prepared.needSubscription };
       }
       profiles._save();
-      const result = await launcher.launch(tempProfile, { incognito: true, ephemeral: true, initialBlank: true });
+      const wantUnified = !!(manager && manager.isOpen());
+      const incogOpts = { incognito: true, ephemeral: true, initialBlank: true };
+      // 无痕临时环境保持隐藏启动（离屏创建），代理取证完成后再并入管理器；
+      // 不提前预嵌入，避免 --incognito 在极早期被改父窗口后额外产生窗口
+      if (wantUnified) incogOpts.keepHidden = true;
+      const result = await launcher.launch(tempProfile, incogOpts);
       await cdp.connect(result.port, tempProfile);
       await cdp.ensurePanelPage(result.port, getFpPanelUrl(tempProfile)).catch(() => {});
       const browserIp = await cdp.getEgressIp(result.port, 15000).catch(() => '');
@@ -2641,6 +2762,18 @@ function setupIpc() {
           };
         }
       }
+      let unifiedAttached = false;
+      if (wantUnified) {
+        try {
+          await manager.addEnv(tempProfile.id, result.hwnd || 0);
+          unifiedAttached = true;
+        } catch (attachErr) {
+          logger.warn('无痕环境并入统一管理窗口失败，回退独立显示', { profileId: tempProfile.id, err: String(attachErr && attachErr.message || attachErr) });
+          const instTmp = launcher.get(tempProfile.id);
+          const th = result.hwnd || (instTmp && instTmp.hwnd) || 0;
+          try { await manager.releaseWindow(th); } catch (relErr) { await revealStandaloneWindow(th); }
+        }
+      }
       const inst = launcher.get(tempProfile.id);
       if (inst && inst.process) {
         inst.process.on('exit', () => {
@@ -2648,7 +2781,7 @@ function setupIpc() {
           try { if (relay) relay.close(tempProfile.id); } catch (e2) {}
         });
       }
-      return { ok: true, port: result.port, profileId: tempProfile.id, egressIp: browserIp };
+      return { ok: true, port: result.port, profileId: tempProfile.id, egressIp: browserIp, unified: unifiedAttached };
     } catch (err) {
       return { ok: false, error: String(err) };
     }
@@ -2703,7 +2836,8 @@ function setupIpc() {
       }
 
       // Chrome 未运行 → 直接启动（代理通道已就绪；并行取证/校验，不来回导航）
-      const launchOpts = browserLaunchOpts(profile);
+      const wantUnified = !!(manager && manager.isOpen());
+      const launchOpts = browserLaunchOpts(profile, wantUnified ? { keepHidden: true } : undefined);
       const result = await launcher.launch(profile, launchOpts);
       await cdp.connect(result.port, profile);
       await cdp.ensurePanelPage(result.port, getFpPanelUrl(profile)).catch(() => {});
@@ -2718,10 +2852,14 @@ function setupIpc() {
         profiles._save();
       }
       if (!ipFast) await cdp.ensurePanelPage(result.port, getFpPanelUrl(profile)).catch(() => {});
+      let unifiedAttached = false;
+      if (wantUnified) {
+        try { await manager.addEnv(profileId, result.hwnd || 0); unifiedAttached = true; } catch (e) {}
+      }
       return {
         ok: true, profile: profiles._public(profile), hotSwap: false,
         fingerprintVerified: verify ? verify.matched : false, verifyDetails: verify,
-        activeProxy: getActiveProxy(profile), egressIp: ip
+        activeProxy: getActiveProxy(profile), egressIp: ip, unified: unifiedAttached
       };
     } catch (err) {
       return { ok: false, error: String(err) };
@@ -4047,6 +4185,7 @@ app.on('child-process-gone', (event, details) => {
 
 app.on('window-all-closed', (e) => { e.preventDefault(); });
 app.on('before-quit', () => {
+  if (manager) { try { manager.destroy(); } catch (e) {} }
   if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
   if (healthCheckTimer) { clearInterval(healthCheckTimer); healthCheckTimer = null; }
   if (cdp) { for (const id of [...cdp.connections.keys()]) cdp.disconnect(id); }

@@ -167,6 +167,32 @@ class CdpConn {
     ok('指纹体检报告展示评分/不一致项/通过项/跳过项', au.title === '指纹体检报告' && /88/.test(au.score) && au.failCount === 1 && au.okCount === 1 && au.skipCount === 1 && /Intl 区域/.test(au.body), au);
     await evalJs(`document.querySelector('#btn-verify-close').click()`);
 
+    // 8) 启动核实弹窗：左右内边距一致，右侧文字不贴边
+    await evalJs(`showVerifyResult({ verifyDetails: { matched: true, actual: { platform: 'Win32', hw: 8, tz: 'Asia/Shanghai' } } }, { name: '电商-甲', machineId: 'ABCDEF0123456789' })`);
+    await waitFor(`!document.querySelector('#verify-modal').classList.contains('hidden')`, 2000, '核实弹窗显示');
+    const padInfo = JSON.parse(await evalJs(`(function(){ var b=document.querySelector('#verify-body'); var cs=getComputedStyle(b); var row=document.querySelector('#verify-body .verify-row'); var modal=document.querySelector('#verify-modal .modal-content'); return JSON.stringify({ pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight), gap: modal.getBoundingClientRect().right - row.getBoundingClientRect().right }); })()`));
+    ok('启动核实弹窗左右留白一致（右侧文字不再贴到弹窗边缘）', padInfo.pl === padInfo.pr && padInfo.pr >= 20 && padInfo.gap >= 20, padInfo);
+    await evalJs(`document.querySelector('#btn-verify-close').click()`);
+
+    // 9) 顶部打赏入口与弹窗（GitHub 图标左侧；感谢文案；两个收款码位置）
+    const donatePre = JSON.parse(await evalJs(`(function(){ var d=document.querySelector('#btn-donate'); var g=document.querySelector('#btn-github'); return JSON.stringify({ exists: !!d, text: (d&&d.textContent||'').trim(), beforeGithub: !!(d && g && (d.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING)), hidden: document.querySelector('#donate-modal').classList.contains('hidden') }); })()`));
+    ok('顶部栏 GitHub 图标左侧新增「打赏」文字按钮', donatePre.exists && /打赏/.test(donatePre.text) && donatePre.beforeGithub === true && donatePre.hidden === true, donatePre);
+    await evalJs(`document.querySelector('#btn-donate').click()`);
+    await waitFor(`!document.querySelector('#donate-modal').classList.contains('hidden')`, 2000, '打赏弹窗显示');
+    await sleep(500);
+    const donateUi = JSON.parse(await evalJs(`(function(){ var m=document.querySelector('#donate-modal'); var wraps=Array.from(m.querySelectorAll('.donate-qr-wrap')); return JSON.stringify({ text: m.textContent, qrCount: wraps.length, imgs: wraps.map(function(w){ return w.querySelector('img').getAttribute('src'); }), hasImg: wraps.filter(function(w){ return w.classList.contains('has-img') && w.querySelector('img').naturalWidth > 0 && w.querySelector('.donate-qr-ph').getBoundingClientRect().height === 0; }).length, phVisible: wraps.filter(function(w){ return !w.classList.contains('has-img') && w.querySelector('.donate-qr-ph').getBoundingClientRect().height > 0; }).length }); })()`));
+    const expectQrImages = fs.existsSync(path.join(ROOT, 'assets', 'donate-wechat.png')) && fs.existsSync(path.join(ROOT, 'assets', 'donate-alipay.png'));
+    ok('打赏弹窗含感谢文案/Star 精神食粮说明与微信、支付宝两个收款码位置（有图展示图片，无图显示占位）', /感谢支持/.test(donateUi.text) && /精神食粮/.test(donateUi.text) && /Star/.test(donateUi.text) && donateUi.qrCount === 2 && donateUi.imgs.some(s => /donate-wechat\.png$/.test(s)) && donateUi.imgs.some(s => /donate-alipay\.png$/.test(s)) && (expectQrImages ? donateUi.hasImg === 2 && donateUi.phVisible === 0 : donateUi.phVisible === 2), Object.assign({ expectQrImages }, donateUi));
+    await evalJs(`document.querySelector('#btn-donate-later').click()`);
+    await waitFor(`document.querySelector('#donate-modal').classList.contains('hidden')`, 2000, '打赏弹窗关闭');
+
+    // 10) 设置 → 联系客服：QQ 号一行居中显示
+    await evalJs(`(function(){ var m=document.querySelector('#settings-modal'); if (m) m.classList.remove('hidden'); var t=document.querySelector('.settings-tab[data-tab="support"]'); if (t) t.click(); })()`);
+    await sleep(300);
+    const qqInfo = JSON.parse(await evalJs(`(function(){ var row=document.querySelector('.support-qq-row'); var panel=document.querySelector('.tab-panel[data-panel="support"]'); if (!row || !panel) return JSON.stringify({ missing: true }); var pr=panel.getBoundingClientRect(), rr=row.getBoundingClientRect(); var cs=getComputedStyle(row); return JSON.stringify({ jc: cs.justifyContent, ta: cs.textAlign, rowCx: (rr.left + rr.right) / 2, panelCx: (pr.left + pr.right) / 2, rowW: rr.width }); })()`));
+    ok('设置 → 联系客服 QQ 号一行居中显示', !qqInfo.missing && qqInfo.jc === 'center' && qqInfo.ta === 'center' && qqInfo.rowW > 100 && Math.abs(qqInfo.rowCx - qqInfo.panelCx) <= 2, qqInfo);
+    await evalJs(`(function(){ var m=document.querySelector('#settings-modal'); if (m) m.classList.add('hidden'); })()`);
+
     passedAll = results.length >= 12 && results.every(r => r.ok);
   } catch (e) {
     console.error('E2E ERROR:', e && e.stack || e);

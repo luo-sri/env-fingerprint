@@ -176,8 +176,17 @@ class CdpConn {
     }
     check('纯净性请求延迟 1 秒时首屏不阻塞：IP 先渲染、评分卡先显示加载态', nonBlocking, '首屏耗时 ' + (Date.now() - t0) + ' ms');
 
+    // 连通性测试站点已按要求更新并排序
+    await waitFor(`document.querySelectorAll('#sites .site').length === 14`, 6000, '连通性站点列表渲染');
+    const siteNames = JSON.parse(await evalJs(`JSON.stringify(Array.from(document.querySelectorAll('#sites .site .site-name')).map(function(n){return n.textContent;}))`));
+    const expectedSites = ['Google', 'YouTube', 'Facebook', '亚马逊', 'TikTok', '百度', 'ChatGPT', 'X (Twitter)', 'Microsoft', 'Bing', 'GitHub', 'Cloudflare', '1688国际站', 'DeepSeek'];
+    check('连通性测试站点更新为百度/亚马逊/TikTok/1688国际站并按使用热度排序（移除 Wikipedia/Netflix/Instagram）',
+      JSON.stringify(siteNames) === JSON.stringify(expectedSites) && !!await evalJs(`!!document.querySelector('#site-baidu')`) &&
+      !await evalJs(`!!(document.querySelector('#site-example') || document.querySelector('#site-instagram') || document.querySelector('#site-wikipedia') || document.querySelector('#site-netflix'))`),
+      siteNames.join(' / '));
+
     // 等待评分渲染完成
-    await waitFor(`!!document.querySelector('#purity-card .purity-score')`, 6000, '纯净性评分渲染');
+    await waitFor(`!!document.querySelector('#card-purity .purity-score, #purity-card .purity-score')`, 6000, '纯净性评分渲染');
     const dom = JSON.parse(await evalJs(`JSON.stringify({
       pill: (document.querySelector('#purity-pill')||{}).textContent||'',
       score: (document.querySelector('.purity-score')||{}).textContent||'',

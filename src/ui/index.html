@@ -20,6 +20,10 @@
     </div>
     <div class="titlebar-right">
       <div class="top-actions">
+        <button id="btn-donate" class="donate-btn" title="请作者喝杯咖啡，支持持续更新" aria-label="打赏支持">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 2.9 4.8 6.4 4.8c2 0 3.7 1.1 4.6 2.7.9-1.6 2.6-2.7 4.6-2.7 3.5 0 5.5 3.6 4 7C19.5 16.4 12 21 12 21z"/></svg>
+          <span>打赏</span>
+        </button>
         <button id="btn-github" class="win-btn" title="打开 GitHub 仓库" aria-label="GitHub 仓库">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18.92-.26 1.9-.39 2.88-.39.98 0 1.96.13 2.88.39 2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A10.51 10.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
         </button>
@@ -307,6 +311,17 @@
                 </select>
               </div>
               <div class="setting-row">
+                <div style="flex:1; min-width:0;">
+                  <label>多环境打开方式</label>
+                  <div class="setting-desc">同时启动多个环境或已有环境在运行时如何打开。只启动一个环境时始终使用独立窗口；选择「统一窗口管理」后，启动第二个环境时会自动把已运行环境一起合并进统一管理窗口。</div>
+                </div>
+                <select id="set-multi-env-mode" class="set-input">
+                  <option value="ask">每次询问</option>
+                  <option value="separate">每个环境独立窗口</option>
+                  <option value="unified">统一窗口管理</option>
+                </select>
+              </div>
+              <div class="setting-row">
                 <label>默认时区</label>
                 <select id="set-timezone" class="set-input">
                   <option value="auto">自动（跟随指纹）</option>
@@ -529,7 +544,7 @@
               <div class="about-info" style="line-height: 1.9;">
                 <h3>💬 联系客服 / 反馈 Bug</h3>
                 <p>使用中遇到问题、发现 Bug 或有功能建议，欢迎直接联系客服 QQ：</p>
-                <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0 8px;">
+                <div class="support-qq-row" style="display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; margin: 12px 0 8px; text-align: center; width: 100%;">
                   <span style="font-size: 26px; font-weight: 800; letter-spacing: 1px; color: var(--accent);">2831392974</span>
                   <button id="btn-copy-qq" class="primary-btn" style="font-size: 12px; padding: 6px 14px;">📋 复制 QQ 号</button>
                 </div>
@@ -667,6 +682,84 @@
       </div>
       <div class="modal-footer">
         <button id="btn-backup-cancel" class="action-btn" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 打赏支持弹窗（v3.2） -->
+  <div id="donate-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content donate-content">
+      <div class="modal-header">
+        <h2>❤ 感谢支持</h2>
+        <button id="btn-donate-close" class="modal-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body donate-body">
+        <p class="donate-lead">如果「指纹环境浏览器」帮你节省了时间、解决了多环境隔离的麻烦，欢迎请我喝杯咖啡。</p>
+        <p class="donate-sub">每一份心意都会用于后续功能开发与维护。不方便打赏也没关系 —— 去 GitHub 给仓库点一颗 <b>⭐ Star</b> 收藏起来，也是最好的「精神食粮」。</p>
+        <div class="donate-qrs">
+          <div class="donate-qr-card">
+            <div class="donate-qr-wrap" data-kind="wechat">
+              <img class="donate-qr-img" src="../../assets/donate-wechat.png" alt="微信收款码">
+              <div class="donate-qr-ph">
+                <span class="donate-qr-ph-badge wechat">微</span>
+                <span class="donate-qr-ph-title">微信收款码</span>
+                <small>将图片保存为 assets/donate-wechat.png</small>
+              </div>
+            </div>
+            <div class="donate-qr-label">微信 · 感谢打赏</div>
+          </div>
+          <div class="donate-qr-card">
+            <div class="donate-qr-wrap" data-kind="alipay">
+              <img class="donate-qr-img" src="../../assets/donate-alipay.png" alt="支付宝收款码">
+              <div class="donate-qr-ph">
+                <span class="donate-qr-ph-badge alipay">支</span>
+                <span class="donate-qr-ph-title">支付宝收款码</span>
+                <small>将图片保存为 assets/donate-alipay.png</small>
+              </div>
+            </div>
+            <div class="donate-qr-label">支付宝 · 感谢打赏</div>
+          </div>
+        </div>
+        <div class="donate-actions">
+          <button id="btn-donate-star" class="primary-btn" type="button">⭐ 去 GitHub 点个 Star</button>
+          <button id="btn-donate-later" class="action-btn" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 多环境打开方式确认弹窗（v3.2） -->
+  <div id="launch-mode-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content launch-mode-content">
+      <div class="modal-header">
+        <h2>多环境打开方式</h2>
+        <button id="btn-launch-mode-close" class="modal-close" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="launch-mode-desc" class="launch-mode-desc"></p>
+        <div class="launch-mode-options" role="radiogroup" aria-label="多环境打开方式">
+          <label class="lm-option selected" data-mode="separate">
+            <input type="radio" name="launch-mode" value="separate" checked>
+            <div class="lm-option-body">
+              <div class="lm-option-title">独立窗口</div>
+              <div class="lm-option-desc">每个环境一个独立的 Chrome 窗口，互不影响（当前方式）</div>
+            </div>
+          </label>
+          <label class="lm-option" data-mode="unified">
+            <input type="radio" name="launch-mode" value="unified">
+            <div class="lm-option-body">
+              <div class="lm-option-title">统一窗口管理</div>
+              <div class="lm-option-desc">合并到一个窗口内：左侧环境栏点击切换、搜索环境、× 关闭，任务栏只显示一个窗口；每个环境仍是独立进程与独立指纹/代理，页面不刷新不丢状态</div>
+            </div>
+          </label>
+        </div>
+        <label class="backup-check launch-mode-remember"><input type="checkbox" id="launch-mode-remember"> 记住我的选择，下次不再提醒（可在 设置 → 常规 中修改）</label>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-launch-mode-cancel" class="action-btn" type="button">取消</button>
+        <button id="btn-launch-mode-ok" class="primary-btn" type="button">确定</button>
       </div>
     </div>
   </div>

@@ -95,6 +95,10 @@
   Delete "$DESKTOP\指纹环境浏览器.lnk"
   CreateShortcut "$DESKTOP\指纹环境浏览器.lnk" "$INSTDIR\指纹环境浏览器.exe" "" "$INSTDIR\指纹环境浏览器.exe" 0
   CreateShortcut "$SMPROGRAMS\指纹环境浏览器.lnk" "$INSTDIR\指纹环境浏览器.exe" "" "$INSTDIR\指纹环境浏览器.exe" 0
+  ; 写入 AppUserModelID：与主进程 app.setAppUserModelId 及 electron-builder appId 一致，
+  ; 否则重建的快捷方式会丢失 AUMID，任务栏/开始菜单可能回退为默认占位图标
+  WinShell::SetLnkAUMI "$DESKTOP\指纹环境浏览器.lnk" "${APP_ID}"
+  WinShell::SetLnkAUMI "$SMPROGRAMS\指纹环境浏览器.lnk" "${APP_ID}"
 
   CreateDirectory "$APPDATA\指纹环境浏览器\mirage-data\proxy-core"
   CreateDirectory "$APPDATA\浏览器环境指纹插件\mirage-data\proxy-core"
